@@ -7,7 +7,8 @@ use crate::providers::Provider;
 
 /// Extra hosts each provider needs beyond its base host, keyed by provider key.
 /// Filled from the Task 2 spike results (`docs/spike-results.md`).
-const EXTRA_HOSTS: &[(&str, &[&str])] = &[];
+const EXTRA_HOSTS: &[(&str, &[&str])] =
+    &[("vidfast", &["vidfast.vc"]), ("vidsrc_mov", &["vidsrc.sh"])];
 
 /// Label-aligned suffix match: `cdn.vixsrc.to` matches `vixsrc.to`,
 /// `evilvixsrc.to` and `vixsrc.to.evil.com` do not.
@@ -38,7 +39,10 @@ pub fn navigation_allowed(url: &Url, allow: &[String]) -> bool {
 /// The provider's base host (without a leading `www.`) plus its known extra hosts.
 pub fn allowlist_for(p: &Provider) -> Vec<String> {
     let mut hosts = Vec::new();
-    if let Some(host) = Url::parse(p.base_url).ok().and_then(|u| u.host_str().map(str::to_owned)) {
+    if let Some(host) = Url::parse(p.base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+    {
         hosts.push(host.strip_prefix("www.").unwrap_or(&host).to_owned());
     }
     if let Some((_, extra)) = EXTRA_HOSTS.iter().find(|(k, _)| *k == p.key) {

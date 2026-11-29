@@ -30,7 +30,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            default_provider: "vixsrc".to_string(),
+            default_provider: providers()[0].key.to_string(),
             provider_order: providers().iter().map(|p| p.key.to_string()).collect(),
             hero_trailer: true,
             auto_next_secs: 10,

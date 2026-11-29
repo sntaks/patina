@@ -4,8 +4,8 @@
 use patina_core::error::AppError;
 use patina_core::guard::navigation_allowed;
 use serde::Deserialize;
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use std::sync::Mutex;
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, WebviewUrl, Window};
 
 pub const PLAYER_LABEL: &str = "player";
@@ -85,15 +85,31 @@ fn page_size<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Result<(f64,
 
 /// Logical (x, y, w, h) filling the page below `top` logical pixels, or the
 /// whole page while the player is fullscreen.
-fn frame<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, top: f64) -> Result<(f64, f64, f64, f64), AppError> {
+fn frame<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &Window<R>,
+    top: f64,
+) -> Result<(f64, f64, f64, f64), AppError> {
     let (w, h) = page_size(app, window)?;
-    let top = if window.is_fullscreen().unwrap_or(false) { 0.0 } else { top };
+    let top = if window.is_fullscreen().unwrap_or(false) {
+        0.0
+    } else {
+        top
+    };
     Ok((0.0, top, w, (h - top).max(0.0)))
 }
 
-fn top_logical<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, inset: Inset) -> Result<f64, AppError> {
+fn top_logical<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &Window<R>,
+    inset: Inset,
+) -> Result<f64, AppError> {
     let width = page_size(app, window)?.0;
-    let ratio = if inset.css_width > 0.0 { width / inset.css_width } else { 1.0 };
+    let ratio = if inset.css_width > 0.0 {
+        width / inset.css_width
+    } else {
+        1.0
+    };
     Ok(inset.top * ratio)
 }
 
@@ -119,7 +135,12 @@ pub fn open<R: Runtime>(
         .initialization_script_for_all_frames(INIT_SCRIPT)
         .on_navigation(move |u| {
             let ok = navigation_allowed(u, &nav_allow);
-            tracing::info!(scheme = u.scheme(), host = u.host_str().unwrap_or("-"), allowed = ok, "player navigation");
+            tracing::info!(
+                scheme = u.scheme(),
+                host = u.host_str().unwrap_or("-"),
+                allowed = ok,
+                "player navigation"
+            );
             ok
         })
         .on_new_window(|u, _| {
@@ -136,7 +157,8 @@ pub fn open<R: Runtime>(
 
 /// Re-fits the player to the window (call on window resize or inset change).
 pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), AppError> {
-    let (Some(wv), Some(window)) = (app.get_webview(PLAYER_LABEL), app.get_window(MAIN_LABEL)) else {
+    let (Some(wv), Some(window)) = (app.get_webview(PLAYER_LABEL), app.get_window(MAIN_LABEL))
+    else {
         return Ok(());
     };
     let top = match inset {
@@ -158,15 +180,15 @@ pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), A
 /// Destroys the player webview so its memory is released, and leaves any
 /// fullscreen the player put the window into.
 pub fn close<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(wv) = app.get_webview(PLAYER_LABEL) {
-        if let Err(e) = wv.close() {
-            tracing::warn!(error = %e, "player close failed");
-        }
+    if let Some(wv) = app.get_webview(PLAYER_LABEL)
+        && let Err(e) = wv.close()
+    {
+        tracing::warn!(error = %e, "player close failed");
     }
-    if let Some(window) = app.get_window(MAIN_LABEL) {
-        if window.is_fullscreen().unwrap_or(false) {
-            let _ = window.set_fullscreen(false);
-        }
+    if let Some(window) = app.get_window(MAIN_LABEL)
+        && window.is_fullscreen().unwrap_or(false)
+    {
+        let _ = window.set_fullscreen(false);
     }
 }
 
@@ -175,7 +197,9 @@ const EXIT_FULLSCREEN_JS: &str = "try{if(document.fullscreenElement)document.exi
 /// Handles a control message from the player's init script. Returns true when
 /// the message should also reach the UI (only Esc outside fullscreen).
 pub fn control<R: Runtime>(app: &AppHandle<R>, kind: &str) -> bool {
-    let Some(window) = app.get_window(MAIN_LABEL) else { return false };
+    let Some(window) = app.get_window(MAIN_LABEL) else {
+        return false;
+    };
     let fullscreen = window.is_fullscreen().unwrap_or(false);
     match kind {
         "esc" if fullscreen => {
@@ -202,10 +226,8 @@ pub fn control<R: Runtime>(app: &AppHandle<R>, kind: &str) -> bool {
 }
 
 fn set_fullscreen<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, on: bool) {
-    if !on {
-        if let Some(wv) = app.get_webview(PLAYER_LABEL) {
-            let _ = wv.eval(EXIT_FULLSCREEN_JS);
-        }
+    if !on && let Some(wv) = app.get_webview(PLAYER_LABEL) {
+        let _ = wv.eval(EXIT_FULLSCREEN_JS);
     }
     if let Err(e) = window.set_fullscreen(on) {
         tracing::warn!(error = %e, "set_fullscreen failed");

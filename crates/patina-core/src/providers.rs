@@ -12,7 +12,25 @@ pub struct Provider {
     pub params: &'static [(&'static str, &'static str)],
 }
 
+/// Ordered by availability from the Task 2 spike (docs/spike-results.md):
+/// working providers first.
 static PROVIDERS: [Provider; 7] = [
+    Provider {
+        key: "vidcore",
+        name: "VidCore",
+        base_url: "https://vidcore.io",
+        movie_path: "/movie/{id}",
+        tv_path: "/tv/{id}/{season}/{episode}",
+        params: &[],
+    },
+    Provider {
+        key: "vidrock",
+        name: "VidRock",
+        base_url: "https://vidrock.net",
+        movie_path: "/movie/{id}",
+        tv_path: "/tv/{id}/{season}/{episode}",
+        params: &[],
+    },
     Provider {
         key: "vixsrc",
         name: "VixSRC",
@@ -30,35 +48,11 @@ static PROVIDERS: [Provider; 7] = [
         params: &[("theme", ACCENT_HEX), ("autoPlay", "false")],
     },
     Provider {
-        key: "vidking",
-        name: "VidKing",
-        base_url: "https://www.vidking.net",
-        movie_path: "/embed/movie/{id}",
-        tv_path: "/embed/tv/{id}/{season}/{episode}",
-        params: &[("color", ACCENT_HEX), ("autoPlay", "false")],
-    },
-    Provider {
-        key: "vidrock",
-        name: "VidRock",
-        base_url: "https://vidrock.net",
-        movie_path: "/movie/{id}",
-        tv_path: "/tv/{id}/{season}/{episode}",
-        params: &[],
-    },
-    Provider {
         key: "vidsrc_mov",
         name: "VidSrc",
         base_url: "https://vidsrc.mov",
         movie_path: "/embed/movie/{id}",
         tv_path: "/embed/tv/{id}/{s}/{e}",
-        params: &[],
-    },
-    Provider {
-        key: "vidcore",
-        name: "VidCore",
-        base_url: "https://vidcore.io",
-        movie_path: "/movie/{id}",
-        tv_path: "/tv/{id}/{season}/{episode}",
         params: &[],
     },
     Provider {
@@ -68,6 +62,14 @@ static PROVIDERS: [Provider; 7] = [
         movie_path: "/embed/movie/{id}",
         tv_path: "/embed/tv/{id}/{season}/{episode}",
         params: &[],
+    },
+    Provider {
+        key: "vidking",
+        name: "VidKing",
+        base_url: "https://www.vidking.net",
+        movie_path: "/embed/movie/{id}",
+        tv_path: "/embed/tv/{id}/{season}/{episode}",
+        params: &[("color", ACCENT_HEX), ("autoPlay", "false")],
     },
 ];
 
@@ -212,13 +214,13 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "vidcore",
+                "vidrock",
                 "vixsrc",
                 "vidfast",
-                "vidking",
-                "vidrock",
                 "vidsrc_mov",
-                "vidcore",
-                "vsembed"
+                "vsembed",
+                "vidking"
             ]
         );
         assert!(provider("nope").is_none());

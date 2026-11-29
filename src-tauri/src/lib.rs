@@ -9,8 +9,12 @@ use tauri::{AppHandle, Emitter, Manager};
 
 #[tauri::command]
 async fn player_open(app: AppHandle, req: PlayRequest, inset: Inset) -> Result<String, AppError> {
-    let key = req.provider.clone().unwrap_or_else(|| "vixsrc".to_owned());
-    let p = provider(&key).ok_or_else(|| AppError::InvalidRequest(format!("unknown provider {key}")))?;
+    let key = req
+        .provider
+        .clone()
+        .unwrap_or_else(|| patina_core::providers::providers()[0].key.to_owned());
+    let p = provider(&key)
+        .ok_or_else(|| AppError::InvalidRequest(format!("unknown provider {key}")))?;
     let url = embed_url(p, &req)?;
     player::open(&app, url.clone(), allowlist_for(p), inset)?;
     Ok(url)
@@ -56,10 +60,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Resized(_) = event {
-                if let Err(e) = player::fit(window.app_handle(), None) {
-                    tracing::warn!(error = %e, "player fit failed");
-                }
+            if let tauri::WindowEvent::Resized(_) = event
+                && let Err(e) = player::fit(window.app_handle(), None)
+            {
+                tracing::warn!(error = %e, "player fit failed");
             }
         })
         .invoke_handler(tauri::generate_handler![
