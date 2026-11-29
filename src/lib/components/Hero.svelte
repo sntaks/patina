@@ -1,16 +1,26 @@
 <script lang="ts">
-  import { img, type HeroItem } from "$lib/api";
+  import { getDetails, img, settingsGet, type HeroItem } from "$lib/api";
   import { openDetails, play } from "$lib/browse";
   import Icon from "./Icon.svelte";
 
   let { items }: { items: HeroItem[] } = $props();
 
   const ADVANCE_MS = 8000;
+  const TRAILER_ADVANCE_MS = 30000;
+  const TRAILER_DWELL_MS = 3000;
+  const TRAILER_REVEAL_MS = 800;
 
   let index = $state(0);
   let hovered = $state(false);
   let hidden = $state(false);
   let blurred = $state(false);
+  let inView = $state(true);
+  let root: HTMLElement | undefined = $state();
+  let trailerKey: string | null = $state(null);
+  let trailerLoaded = $state(false);
+  let trailerShown = $state(false);
+  // Slide whose trailer the user dismissed by clicking its own dot.
+  let dismissed = $state(-1);
 
   const paused = $derived(hovered || hidden || blurred);
 
@@ -32,18 +42,71 @@
     };
   });
 
-  // Re-arms whenever the slide changes, so a manual pick restarts the 8 s window.
   $effect(() => {
-    if (paused || items.length < 2) return;
-    const t = setTimeout(() => (index = (index + 1) % items.length), ADVANCE_MS);
+    if (!root) return;
+    const io = new IntersectionObserver(([e]) => (inView = e.isIntersecting), { threshold: 0.25 });
+    io.observe(root);
+    return () => io.disconnect();
+  });
+
+  // One trailer at a time: any dependency change tears the iframe down before the next run.
+  $effect(() => {
+    const item = items[index];
+    if (!item || hidden || blurred || !inView || dismissed === index) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      try {
+        const settings = await settingsGet();
+        if (!live || !settings.hero_trailer) return;
+        const details = await getDetails(item.card.media, item.card.id);
+        if (live && details.trailer_key) trailerKey = details.trailer_key;
+      } catch {
+        // No trailer on lookup failure: the backdrop stays.
+      }
+    }, TRAILER_DWELL_MS);
+    return () => {
+      live = false;
+      clearTimeout(t);
+      trailerKey = null;
+      trailerLoaded = false;
+      trailerShown = false;
+    };
+  });
+
+  // Reveal only after YouTube's black/loading frame has passed.
+  $effect(() => {
+    if (!trailerLoaded) return;
+    const t = setTimeout(() => (trailerShown = true), TRAILER_REVEAL_MS);
     return () => clearTimeout(t);
   });
+
+  // Re-arms whenever the slide changes, so a manual pick restarts the window.
+  // A playing trailer holds the carousel for 30 s instead of 8 s.
+  $effect(() => {
+    if (paused || items.length < 2) return;
+    const t = setTimeout(
+      () => (index = (index + 1) % items.length),
+      trailerKey ? TRAILER_ADVANCE_MS : ADVANCE_MS
+    );
+    return () => clearTimeout(t);
+  });
+
+  // A dismissal only lasts for the slide it was made on, however the slide changes.
+  $effect(() => {
+    if (index !== dismissed) dismissed = -1;
+  });
+
+  function pick(i: number) {
+    if (i === index) dismissed = i;
+    index = i;
+  }
 </script>
 
 <section
   class="hero"
   aria-roledescription="carousel"
   aria-label="Featured titles"
+  bind:this={root}
   onpointerenter={() => (hovered = true)}
   onpointerleave={() => (hovered = false)}
 >
@@ -52,6 +115,18 @@
     <div class="slide" class:on={i === index} inert={i !== index} aria-hidden={i !== index}>
       {#if c.backdrop}
         <img class="bd" src={img("w1280", c.backdrop)} alt="" decoding="async" loading={i === 0 ? "eager" : "lazy"} />
+      {/if}
+      {#if i === index && trailerKey}
+        <iframe
+          class="trailer"
+          class:shown={trailerShown}
+          src="https://www.youtube-nocookie.com/embed/{trailerKey}?autoplay=1&mute=1&controls=0&loop=1&playlist={trailerKey}&modestbranding=1&rel=0&playsinline=1&disablekb=1"
+          allow="autoplay; encrypted-media"
+          title="Trailer"
+          tabindex="-1"
+          aria-hidden="true"
+          onload={() => (trailerLoaded = true)}
+        ></iframe>
       {/if}
       <div class="copy">
         {#if item.logo}
@@ -84,7 +159,7 @@
           class:on={i === index}
           aria-label="Show {item.card.title}"
           aria-current={i === index}
-          onclick={() => (index = i)}
+          onclick={() => pick(i)}
         ></button>
       {/each}
     </div>
@@ -97,6 +172,7 @@
     height: min(82vh, 780px);
     min-height: 520px;
     overflow: hidden;
+    container-type: size;
   }
   .slide {
     position: absolute;
@@ -118,6 +194,23 @@
     height: calc(100% - 2px);
     object-fit: cover;
     object-position: center 20%;
+  }
+  /* 16:9 box scaled to cover the slide, like object-fit: cover. */
+  .trailer {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100cqw, 100cqh * 16 / 9);
+    height: max(100cqh, 100cqw * 9 / 16);
+    transform: translate(-50%, -50%);
+    border: 0;
+    pointer-events: none;
+    opacity: 0;
+    /* 600ms: ambient reveal, same accepted exception as the slide crossfade. */
+    transition: opacity 600ms var(--ease);
+  }
+  .trailer.shown {
+    opacity: 1;
   }
   .slide::before {
     content: "";
