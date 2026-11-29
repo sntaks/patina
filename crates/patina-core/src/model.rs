@@ -108,3 +108,17 @@ pub struct Season {
     pub number: u32,
     pub episodes: Vec<Episode>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinueEntry {
+    pub tmdb_id: u64,
+    pub media: MediaKind,
+    pub title: String,
+    pub backdrop: Option<String>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub provider: Option<String>,
+    pub progress: Option<f32>,
+    pub started_at: i64,
+    pub updated_at: i64,
+}

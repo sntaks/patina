@@ -1,6 +1,8 @@
 pub mod cache;
+pub mod episodes;
 pub mod error;
 pub mod images;
+pub mod library;
 pub mod model;
 pub mod providers;
 pub mod settings;
