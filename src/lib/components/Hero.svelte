@@ -112,9 +112,10 @@
   }
   .bd {
     position: absolute;
-    inset: 0;
+    /* Stop 2px short of the bottom so the image's anti-aliased edge never shows past the solid scrim. */
+    inset: 0 0 2px 0;
     width: 100%;
-    height: 100%;
+    height: calc(100% - 2px);
     object-fit: cover;
     object-position: center 20%;
   }
