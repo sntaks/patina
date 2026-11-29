@@ -1,19 +1,36 @@
+mod commands;
 mod content_filter;
 mod player;
 
+use patina_core::cache::Cache;
 use patina_core::error::AppError;
 use patina_core::guard::allowlist_for;
+use patina_core::images::{ImageCache, evict_images};
+use patina_core::library::Library;
 use patina_core::model::PlayRequest;
 use patina_core::providers::{embed_url, provider};
+use patina_core::settings::{self, TokenStore};
+use patina_core::tmdb::TmdbClient;
 use player::Inset;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[tauri::command]
-async fn player_open(app: AppHandle, req: PlayRequest, inset: Inset) -> Result<String, AppError> {
-    let key = req
-        .provider
-        .clone()
-        .unwrap_or_else(|| patina_core::providers::providers()[0].key.to_owned());
+async fn player_open(
+    app: AppHandle,
+    state: tauri::State<'_, commands::AppState>,
+    req: PlayRequest,
+    inset: Inset,
+) -> Result<String, AppError> {
+    commands::validate_play_request(&req)?;
+    let key = req.provider.clone().unwrap_or_else(|| {
+        state
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .default_provider
+            .clone()
+    });
     let p = provider(&key)
         .ok_or_else(|| AppError::InvalidRequest(format!("unknown provider {key}")))?;
     let url = embed_url(p, &req)?;
@@ -129,6 +146,60 @@ fn start_adblock(app: &AppHandle) {
     });
 }
 
+const RESPONSE_CACHE_MAX: u64 = 50 * 1024 * 1024;
+const IMAGE_CACHE_MAX: u64 = 500 * 1024 * 1024;
+
+fn build_state(app: &AppHandle) -> Result<commands::AppState, Box<dyn std::error::Error>> {
+    let path = app.path();
+    let config_dir = path.app_config_dir()?;
+    let cache_dir = path.app_cache_dir()?;
+    let data_dir = path.app_data_dir()?;
+    let img_dir = cache_dir.join("img");
+    for dir in [&config_dir, &cache_dir, &data_dir, &img_dir] {
+        std::fs::create_dir_all(dir)?;
+    }
+
+    let cache = Cache::open(&cache_dir.join("responses.sqlite"))?;
+    let evict = cache.clone();
+    tauri::async_runtime::spawn_blocking(move || evict.evict_to(RESPONSE_CACHE_MAX));
+
+    let images = Arc::new(ImageCache::new(img_dir.clone())?);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = evict_images(&img_dir, IMAGE_CACHE_MAX) {
+            tracing::warn!(error = %e, "image cache eviction failed");
+        }
+    });
+
+    let library = Library::open(&data_dir.join("library.sqlite"))?;
+    let settings = settings::load(&config_dir);
+
+    let tokens: Arc<dyn TokenStore> = Arc::from(settings::token_store(&config_dir));
+    let handle = app.clone();
+    let tmdb = TmdbClient::new(
+        cache.clone(),
+        Arc::new(move |key: &str| {
+            let _ = handle.emit_to(
+                player::MAIN_LABEL,
+                "cache:updated",
+                serde_json::json!({ "key": key }),
+            );
+        }),
+    )?;
+    let (store, client) = (tokens.clone(), tmdb.clone());
+    tauri::async_runtime::spawn_blocking(move || client.set_token(store.get()));
+
+    Ok(commands::AppState {
+        tmdb,
+        cache,
+        images,
+        library,
+        settings: Mutex::new(settings),
+        tokens,
+        config_dir,
+        cache_dir,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -138,10 +209,21 @@ pub fn run() {
         )
         .init();
 
+    // The whole app shares two async workers; `runtime` stays alive until `run` returns.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("failed to build async runtime");
+    tauri::async_runtime::set(runtime.handle().clone());
+
     tauri::Builder::default()
         .manage(player::Throttle::default())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(commands::IMAGE_SCHEME, commands::image_protocol)
         .setup(|app| {
+            let state = build_state(app.handle())?;
+            app.manage(state);
             start_adblock(app.handle());
             Ok(())
         })
@@ -156,8 +238,38 @@ pub fn run() {
             player_open,
             player_bounds,
             player_close,
-            player_event
+            player_event,
+            commands::get_layout,
+            commands::get_rail,
+            commands::get_hero,
+            commands::get_details,
+            commands::get_season,
+            commands::get_genres,
+            commands::search,
+            commands::watchlist_add,
+            commands::watchlist_remove,
+            commands::watchlist_list,
+            commands::watchlist_contains,
+            commands::continue_upsert,
+            commands::continue_progress,
+            commands::continue_remove,
+            commands::continue_list,
+            commands::next_episode,
+            commands::settings_get,
+            commands::settings_set,
+            commands::token_set,
+            commands::token_status,
+            commands::token_clear,
+            commands::cache_clear,
+            commands::open_external,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Ok(dir) = app.path().app_cache_dir()
+            {
+                patina_core::adblock::clear_marker(&dir.join("adblock"));
+            }
+        });
 }
