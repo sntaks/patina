@@ -20,6 +20,7 @@
   import Card from "./Card.svelte";
   import ContinueCard from "./ContinueCard.svelte";
   import Hero from "./Hero.svelte";
+  import PosterGrid from "./PosterGrid.svelte";
   import Rail from "./Rail.svelte";
 
   let { page, media }: { page: Page; media: MediaKind | null } = $props();
@@ -250,15 +251,11 @@
       {#if gridFailed}
         <p class="note">Couldn't load this genre. Try another, or pick All.</p>
       {:else if grid === null}
-        <div class="grid" aria-hidden="true">
-          {#each { length: 18 } as _, i (i)}<div class="skel poster"></div>{/each}
-        </div>
+        <PosterGrid loading />
       {:else if grid.length === 0}
         <p class="note">Nothing here yet.</p>
       {:else}
-        <div class="grid">
-          {#each grid as card (card.media + card.id)}<Card {card} />{/each}
-        </div>
+        <PosterGrid cards={grid} />
       {/if}
     {:else}
       {#each keys as key (id(key))}
@@ -355,13 +352,6 @@
     border-color: var(--accent-lo);
     color: var(--accent-hi);
   }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-    gap: var(--s6) var(--s3);
-    padding: 0 var(--gutter) 96px;
-    --card-w: 100%;
-  }
   .note {
     padding: var(--s7) var(--gutter);
     color: var(--muted);
@@ -389,9 +379,6 @@
   .link {
     color: var(--accent-hi);
     text-decoration: underline;
-  }
-  .grid .skel.poster {
-    width: 100%;
   }
   @keyframes pulse {
     to {

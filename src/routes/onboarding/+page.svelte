@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
-  import { tokenSet, isAppError } from "$lib/api";
+  import { tokenSet } from "$lib/api";
+  import { tokenErrorMessage } from "$lib/tokenError";
 
   let token = $state("");
   let busy = $state(false);
@@ -14,14 +15,7 @@
       await tokenSet(token);
       goto("/", { replaceState: true });
     } catch (err) {
-      error =
-        isAppError(err) && err.kind === "tmdb"
-          ? "TMDB didn't accept that token. Check you copied the whole thing."
-          : isAppError(err) && err.kind === "network"
-            ? "Couldn't reach TMDB. Check your connection and try again."
-            : isAppError(err) && err.kind === "invalid_request"
-              ? "Paste a token first."
-              : "Patina couldn't save the token. Try again.";
+      error = tokenErrorMessage(err);
     } finally {
       busy = false;
     }
