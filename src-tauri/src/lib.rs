@@ -89,10 +89,21 @@ fn start_adblock(app: &AppHandle) {
             ms = started.elapsed().as_millis() as u64,
             "adblock: lists refreshed"
         );
-        if !changed && loaded.await.unwrap_or(false) {
+        let loaded = loaded.await.unwrap_or(false);
+        if !changed && loaded {
             return;
         }
         let texts = patina_core::adblock::read_lists(&lists_dir).await;
+        let hash = patina_core::adblock::hash_lists(&texts);
+        let marker = patina_core::adblock::read_marker(&lists_dir);
+        if !patina_core::adblock::should_convert(marker, hash, changed, loaded) {
+            tracing::warn!("adblock: skipping lists that crashed conversion");
+            return;
+        }
+        if let Err(e) = patina_core::adblock::write_marker(&lists_dir, hash) {
+            tracing::warn!(error = %e, "adblock: cannot write crash marker; skipping conversion");
+            return;
+        }
         let started = std::time::Instant::now();
         let rules = tauri::async_runtime::spawn_blocking(move || {
             patina_core::adblock::to_content_rules(&texts).map(|json| {
@@ -101,6 +112,8 @@ fn start_adblock(app: &AppHandle) {
             })
         })
         .await;
+        // Reaching here means conversion did not abort the process.
+        patina_core::adblock::clear_marker(&lists_dir);
         match rules {
             Ok(Ok((json, count))) => {
                 tracing::info!(

@@ -135,6 +135,41 @@ pub async fn read_lists(dir: &Path) -> Vec<String> {
     out
 }
 
+const MARKER: &str = "converting";
+
+/// Stable-per-build hash of the list contents, for the crash marker.
+pub fn hash_lists(texts: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    texts.hash(&mut h);
+    h.finish()
+}
+
+/// Whether to (re)convert. `marker` is the hash left behind by a conversion
+/// that never finished; if it equals the current lists, that conversion died
+/// on exactly these lists (a panic aborts release builds), so skip them.
+pub fn should_convert(marker: Option<u64>, lists_hash: u64, changed: bool, loaded: bool) -> bool {
+    (changed || !loaded) && marker != Some(lists_hash)
+}
+
+pub fn write_marker(dir: &Path, lists_hash: u64) -> Result<(), AppError> {
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join(MARKER), lists_hash.to_string()))
+        .map_err(|e| AppError::Storage(e.to_string()))
+}
+
+pub fn read_marker(dir: &Path) -> Option<u64> {
+    std::fs::read_to_string(dir.join(MARKER))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+pub fn clear_marker(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(MARKER));
+}
+
 /// Lines the converter would panic on (a panic aborts release builds), or
 /// that it cannot represent anyway. Non-ASCII lines panic in the `$domain=`
 /// IDNA step and are rejected by the converter regardless; a bare `|ws://`
@@ -269,6 +304,34 @@ mod tests {
             listener.accept(),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
         ));
+    }
+
+    #[test]
+    fn crashed_lists_skipped() {
+        assert!(!should_convert(Some(7), 7, true, false));
+        assert!(!should_convert(Some(7), 7, false, false));
+    }
+
+    #[test]
+    fn changed_lists_retried() {
+        assert!(should_convert(Some(7), 8, true, true));
+    }
+
+    #[test]
+    fn no_marker_converts_when_needed() {
+        assert!(should_convert(None, 7, true, true));
+        assert!(should_convert(None, 7, false, false));
+        assert!(!should_convert(None, 7, false, true));
+    }
+
+    #[test]
+    fn marker_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_marker(dir.path()), None);
+        write_marker(dir.path(), 42).unwrap();
+        assert_eq!(read_marker(dir.path()), Some(42));
+        clear_marker(dir.path());
+        assert_eq!(read_marker(dir.path()), None);
     }
 
     #[test]
