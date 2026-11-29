@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Card as CardData } from "$lib/api";
+  import { gridNav } from "$lib/focus";
   import Card from "./Card.svelte";
 
   let { cards = [], loading = false }: { cards?: CardData[]; loading?: boolean } = $props();
@@ -10,7 +11,7 @@
     {#each { length: 18 } as _, i (i)}<div class="skel"></div>{/each}
   </div>
 {:else}
-  <div class="grid">
+  <div class="grid" use:gridNav>
     {#each cards as card (card.media + card.id)}<Card {card} />{/each}
   </div>
 {/if}

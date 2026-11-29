@@ -75,7 +75,7 @@
     onpointerleave={leave}
     onfocusin={focused}
   >
-    <button class="open" onclick={() => openDetails(card.media, card.id)}>
+    <button class="open" data-nav onclick={() => openDetails(card.media, card.id)}>
       {#if card.poster}
         <img src={img("w342", card.poster)} alt={card.title} loading="lazy" decoding="async" />
       {:else}
@@ -157,6 +157,10 @@
     background: none;
     cursor: pointer;
     overflow: hidden;
+  }
+  /* Inset: the row clips overflow and the card scales, so an outer ring would be cut off. */
+  .open:focus-visible {
+    outline-offset: -3px;
   }
   .open img {
     display: block;

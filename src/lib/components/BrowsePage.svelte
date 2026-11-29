@@ -21,6 +21,7 @@
   import ContinueCard from "./ContinueCard.svelte";
   import Hero from "./Hero.svelte";
   import PosterGrid from "./PosterGrid.svelte";
+  import { railsGroup } from "$lib/focus";
   import Rail from "./Rail.svelte";
 
   let { page, media }: { page: Page; media: MediaKind | null } = $props();
@@ -237,7 +238,7 @@
     <div class="nav-gap"></div>
   {/if}
 
-  <main class:overlap={hero && hero.length > 0}>
+  <main class:overlap={hero && hero.length > 0} use:railsGroup>
     {#if media && genres.length > 0}
       <div class="chips" role="group" aria-label="Genres">
         <button class="chip" aria-pressed={genreId === null} onclick={() => pickGenre(null)}>All</button>

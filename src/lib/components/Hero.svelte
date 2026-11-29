@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getDetails, img, settingsGet, type HeroItem } from "$lib/api";
   import { openDetails, play } from "$lib/browse";
+  import { focusFirstRail } from "$lib/focus";
   import Icon from "./Icon.svelte";
 
   let { items }: { items: HeroItem[] } = $props();
@@ -100,6 +101,19 @@
     if (i === index) dismissed = i;
     index = i;
   }
+
+  function actionsKey(e: KeyboardEvent) {
+    if (e.key !== "ArrowDown" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (focusFirstRail()) e.preventDefault();
+  }
+
+  function dotKey(e: KeyboardEvent, i: number) {
+    const next = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : i;
+    if (next === i || next < 0 || next >= items.length) return;
+    e.preventDefault();
+    pick(next);
+    (e.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLElement>(".dot")[next]?.focus();
+  }
 </script>
 
 <section
@@ -140,8 +154,8 @@
           <span class="tag">{c.media === "movie" ? "Movie" : "TV"}</span>
         </div>
         <p class="overview">{item.overview}</p>
-        <div class="actions">
-          <button class="btn btn-play" onclick={() => play(c.media, c.id)}>
+        <div class="actions" role="presentation" onkeydown={actionsKey}>
+          <button class="btn btn-play" data-hero-play onclick={() => play(c.media, c.id)}>
             <Icon name="play" />Play
           </button>
           <button class="btn btn-quiet" onclick={() => openDetails(c.media, c.id)}>
@@ -160,6 +174,7 @@
           aria-label="Show {item.card.title}"
           aria-current={i === index}
           onclick={() => pick(i)}
+          onkeydown={(e) => dotKey(e, i)}
         ></button>
       {/each}
     </div>
