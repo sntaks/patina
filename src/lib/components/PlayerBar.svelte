@@ -1,0 +1,197 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { onPlayerEvent } from "$lib/api";
+  import { providerLabel } from "$lib/providers";
+  import Icon from "./Icon.svelte";
+
+  const HIDE_MS = 2500;
+  const BAR_H = 48;
+
+  let {
+    title,
+    label = null,
+    providers,
+    provider,
+    hasNext,
+    armed,
+    hidden = $bindable(false),
+    onback,
+    onprovider,
+    onnext,
+    onexternal,
+  }: {
+    title: string;
+    /** "S1 · E4" for episodes. */
+    label?: string | null;
+    providers: string[];
+    provider: string;
+    hasNext: boolean;
+    /** Auto-hide runs only while the embedded player is open. */
+    armed: boolean;
+    hidden?: boolean;
+    onback: () => void;
+    onprovider: (key: string) => void;
+    onnext: () => void;
+    onexternal: () => void;
+  } = $props();
+
+  let selectFocused = $state(false);
+  let pointerInside = $state(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const holdOpen = $derived(!armed || selectFocused || pointerInside);
+
+  function schedule() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (holdOpen) return;
+    timer = setTimeout(() => (hidden = true), HIDE_MS);
+  }
+
+  function activity() {
+    if (hidden) hidden = false;
+    schedule();
+  }
+
+  /** Main-window moves; the bar stays up while the pointer rests on it. */
+  function onMove(e: MouseEvent) {
+    pointerInside = e.clientY <= BAR_H;
+    activity();
+  }
+
+  $effect(() => {
+    if (holdOpen) hidden = false;
+    schedule();
+    return () => clearTimeout(timer);
+  });
+
+  onMount(() => {
+    const unlisten = onPlayerEvent((e) => {
+      if (e.patina === "active") activity();
+      else if (e.patina === "esc") onback();
+    });
+    return () => void unlisten.then((u) => u());
+  });
+</script>
+
+<svelte:window onmousemove={onMove} onmouseout={(e) => e.relatedTarget === null && (pointerInside = false)} />
+
+<header class="bar" class:hidden>
+  <button class="icon-btn" type="button" aria-label="Back" onclick={onback}><Icon name="back" /></button>
+  <div class="what">
+    <span class="name">{title}</span>
+    {#if label}<span class="ep">{label}</span>{/if}
+  </div>
+  <div class="actions">
+    {#if providers.length > 0}
+      <label class="sr-only" for="player-provider">Provider</label>
+      <select
+        id="player-provider"
+        value={provider}
+        onfocus={() => (selectFocused = true)}
+        onblur={() => (selectFocused = false)}
+        onchange={(e) => onprovider(e.currentTarget.value)}
+      >
+        {#each providers as key (key)}
+          <option value={key}>{providerLabel(key)}</option>
+        {/each}
+      </select>
+    {/if}
+    {#if hasNext}
+      <button class="next" type="button" onclick={onnext}>Next episode</button>
+    {/if}
+    <button class="ext" type="button" onclick={onexternal}><Icon name="external" /><span>Open in browser</span></button>
+  </div>
+</header>
+
+<style>
+  .bar {
+    position: fixed;
+    inset: 0 0 auto 0;
+    z-index: 10;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    padding: 0 var(--s4) 0 var(--s2);
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    transition:
+      transform var(--t-med) var(--ease),
+      opacity var(--t-med) var(--ease);
+  }
+  .bar.hidden {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  .what {
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--s3);
+  }
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 700;
+  }
+  .ep {
+    flex: none;
+    color: var(--brass);
+    font-size: var(--fs-sm);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+  .actions {
+    margin-left: auto;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+  }
+  select,
+  .next,
+  .ext {
+    height: 32px;
+    border-radius: var(--r-sm);
+    font-size: var(--fs-sm);
+  }
+  select {
+    padding: 0 var(--s2);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  select:focus-visible {
+    border-color: var(--accent);
+  }
+  .next,
+  .ext {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 var(--s3);
+    border: 0;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color var(--t-fast) var(--ease);
+  }
+  .next {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  .next:hover {
+    background: var(--accent-hi);
+  }
+  .ext {
+    background: var(--raise);
+    color: var(--text);
+  }
+  .ext:hover {
+    background: var(--raise-hi);
+  }
+  .ext :global(svg) {
+    width: 16px;
+    height: 16px;
+  }
+</style>
