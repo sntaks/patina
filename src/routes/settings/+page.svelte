@@ -38,7 +38,7 @@
 
   onMount(() => {
     settingsGet()
-      .then((s) => (settings = s))
+      .then((s) => ((settings = s), (confirmed = s)))
       .catch((e) => {
         loadFailed = true;
         toastError(e);
@@ -49,25 +49,40 @@
     return () => clearTimeout(savedTimer);
   });
 
-  async function save(next: Settings, section: "playback" | "home") {
-    const prev = settings;
-    settings = next;
-    try {
-      await settingsSet(next);
-      saved = section;
-      clearTimeout(savedTimer);
-      savedTimer = setTimeout(() => (saved = null), 1500);
-    } catch (e) {
-      settings = prev;
-      toastError(e);
-    }
+  // Saves run one at a time. `confirmed` is the last state the backend accepted.
+  let confirmed: Settings | null = null;
+  let queue: Promise<void> = Promise.resolve();
+
+  function save(patch: Partial<Settings>, section: "playback" | "home") {
+    if (!settings) return;
+    settings = { ...settings, ...patch };
+    queue = queue.then(async () => {
+      const base = confirmed ?? settings!;
+      const next = { ...base, ...patch };
+      try {
+        await settingsSet(next);
+        confirmed = next;
+        saved = section;
+        clearTimeout(savedTimer);
+        savedTimer = setTimeout(() => (saved = null), 1500);
+      } catch (e) {
+        // Roll back only the fields this save changed, and only if nothing newer touched them.
+        const cur = settings as Settings;
+        const back: Partial<Settings> = {};
+        for (const k of Object.keys(patch) as (keyof Settings)[]) {
+          if (JSON.stringify(cur[k]) === JSON.stringify(patch[k])) (back as Record<string, unknown>)[k] = base[k];
+        }
+        settings = { ...cur, ...back };
+        toastError(e);
+      }
+    });
   }
 
   function move(index: number, by: -1 | 1) {
     if (!settings) return;
     const order = [...settings.provider_order];
     [order[index], order[index + by]] = [order[index + by], order[index]];
-    void save({ ...settings, provider_order: order }, "playback");
+    save({ provider_order: order }, "playback");
   }
 
   async function replaceToken(e: SubmitEvent) {
@@ -165,7 +180,7 @@
         <select
           id="provider"
           value={settings.default_provider}
-          onchange={(e) => save({ ...settings!, default_provider: e.currentTarget.value }, "playback")}
+          onchange={(e) => save({ default_provider: e.currentTarget.value }, "playback")}
         >
           {#each settings.provider_order as key (key)}
             <option value={key}>{providerLabel(key)}</option>
@@ -211,7 +226,7 @@
                 name="play-mode"
                 value={mode}
                 checked={settings.play_mode === mode}
-                onchange={() => save({ ...settings!, play_mode: mode }, "playback")}
+                onchange={() => save({ play_mode: mode }, "playback")}
               />
               <span>{label}</span>
             </label>
@@ -224,7 +239,7 @@
         <select
           id="auto-next"
           value={String(settings.auto_next_secs)}
-          onchange={(e) => save({ ...settings!, auto_next_secs: Number(e.currentTarget.value) }, "playback")}
+          onchange={(e) => save({ auto_next_secs: Number(e.currentTarget.value) }, "playback")}
         >
           {#each autoNextOptions as secs (secs)}
             <option value={String(secs)}>{secs === 0 ? "Off" : `${secs} s`}</option>
@@ -243,7 +258,7 @@
           type="checkbox"
           role="switch"
           checked={settings.hero_trailer}
-          onchange={(e) => save({ ...settings!, hero_trailer: e.currentTarget.checked }, "home")}
+          onchange={(e) => save({ hero_trailer: e.currentTarget.checked }, "home")}
         />
         <span class="track" aria-hidden="true"><span class="knob"></span></span>
         <span>Play trailers in the hero</span>

@@ -1,11 +1,11 @@
-/** Mirrors `PROVIDERS` in crates/patina-core/src/providers.rs. */
+/** Display names, keyed like `PROVIDERS` in crates/patina-core/src/providers.rs (the two VidSrc entries are disambiguated here). */
 export const PROVIDER_NAMES: Record<string, string> = {
   vidcore: "VidCore",
   vidrock: "VidRock",
   vixsrc: "VixSRC",
   vidfast: "VidFast",
-  vidsrc_mov: "VidSrc",
-  vsembed: "VidSrc",
+  vidsrc_mov: "VidSrc.mov",
+  vsembed: "VSEmbed",
   vidking: "VidKing",
 };
 
