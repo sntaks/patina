@@ -56,8 +56,10 @@
     let live = true;
     const t = setTimeout(async () => {
       try {
-        const [settings, details] = await Promise.all([settingsGet(), getDetails(item.card.media, item.card.id)]);
-        if (live && settings.hero_trailer && details.trailer_key) trailerKey = details.trailer_key;
+        const settings = await settingsGet();
+        if (!live || !settings.hero_trailer) return;
+        const details = await getDetails(item.card.media, item.card.id);
+        if (live && details.trailer_key) trailerKey = details.trailer_key;
       } catch {
         // No trailer on lookup failure: the backdrop stays.
       }
@@ -89,9 +91,13 @@
     return () => clearTimeout(t);
   });
 
+  // A dismissal only lasts for the slide it was made on, however the slide changes.
+  $effect(() => {
+    if (index !== dismissed) dismissed = -1;
+  });
+
   function pick(i: number) {
     if (i === index) dismissed = i;
-    else dismissed = -1;
     index = i;
   }
 </script>
