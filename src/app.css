@@ -74,15 +74,14 @@
   box-sizing: border-box;
 }
 
-html,
-body {
-  margin: 0;
+html {
   background: var(--bg);
 }
 
+/* Body stays transparent so the fixed glow layer below shows over the html background. */
 body {
+  margin: 0;
   min-height: 100vh;
-  background: var(--bg);
   color: var(--text);
   font-family: var(--font);
   font-size: var(--fs-md);
