@@ -109,10 +109,11 @@ export interface Settings {
   play_mode: PlayMode;
 }
 
-/** CSS-pixel top offset of the player area and the page's CSS width. */
+/** CSS-pixel top and bottom insets of the player area and the page's CSS width. */
 export interface Inset {
   top: number;
   css_width: number;
+  bottom?: number;
 }
 
 export type AppErrorKind = "network" | "tmdb" | "no_token" | "invalid_request" | "storage";
@@ -131,8 +132,17 @@ export function isAppError(e: unknown): e is AppError {
   );
 }
 
-/** Either a player control (`{ patina }`) or a payload relayed from the provider page. */
-export type PlayerEvent = { patina: string } | Record<string, unknown>;
+/** A player control relayed by Rust: `esc` (leave the player) or `active` (pointer activity). */
+export interface PlayerEvent {
+  patina: string;
+}
+
+export interface PlayerProgress {
+  pct: number;
+  current: number;
+  duration: number;
+  event: "play" | "pause" | "timeupdate" | "other";
+}
 
 export const getLayout = (page: Page) => invoke<RailKey[]>("get_layout", { page });
 export const getRail = (key: RailKey) => invoke<Rail>("get_rail", { key });
@@ -186,6 +196,12 @@ export const onCacheUpdated = (cb: (key: string) => void): Promise<UnlistenFn> =
 
 export const onPlayerEvent = (cb: (payload: PlayerEvent) => void): Promise<UnlistenFn> =>
   listen<PlayerEvent>("player:event", (e) => cb(e.payload));
+
+export const onPlayerProgress = (cb: (p: PlayerProgress) => void): Promise<UnlistenFn> =>
+  listen<PlayerProgress>("player:progress", (e) => cb(e.payload));
+
+/** Fires once per player session, when playback reaches the last second. */
+export const onPlayerEnded = (cb: () => void): Promise<UnlistenFn> => listen("player:ended", () => cb());
 
 const IMAGE_SCHEME = "patina-img";
 

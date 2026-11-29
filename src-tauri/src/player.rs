@@ -4,6 +4,8 @@
 
 use patina_core::error::AppError;
 use patina_core::guard::navigation_allowed;
+use patina_core::model::MediaKind;
+use patina_core::progress::{self, Progress, ProgressEvent};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -79,14 +81,21 @@ const INIT_SCRIPT: &str = r#"
 /// Where the player sits, in the main page's CSS pixels. The page's CSS pixel
 /// can differ from the window's logical pixel (desktop text scaling), so Rust
 /// converts using `css_width` and sizes the player from the real window.
+/// `bottom` reserves a strip below the player (the auto-next card).
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Inset {
     pub top: f64,
     pub css_width: f64,
+    #[serde(default)]
+    pub bottom: f64,
 }
 
-/// Player top offset in logical pixels, kept so window resizes can re-fit it.
-static TOP_LOGICAL: Mutex<f64> = Mutex::new(0.0);
+/// Player (top, bottom) insets in logical pixels, kept so window resizes can re-fit it.
+static INSETS_LOGICAL: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+
+fn insets_lock() -> std::sync::MutexGuard<'static, (f64, f64)> {
+    INSETS_LOGICAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn storage(e: impl std::fmt::Display) -> AppError {
     AppError::Storage(format!("player: {e}"))
@@ -103,34 +112,43 @@ fn page_size<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Result<(f64,
     Ok((size.width, size.height))
 }
 
-/// Logical (x, y, w, h) filling the page below `top` logical pixels, or the
-/// whole page while the player is fullscreen.
+/// Logical (x, y, w, h) filling the page between `top` and `bottom` logical
+/// pixels. Fullscreen drops the top bar but keeps the bottom strip, so the
+/// auto-next card stays reachable.
+pub fn frame_rect(
+    page_w: f64,
+    page_h: f64,
+    top: f64,
+    bottom: f64,
+    fullscreen: bool,
+) -> (f64, f64, f64, f64) {
+    let top = if fullscreen { 0.0 } else { top.max(0.0) };
+    let bottom = bottom.max(0.0);
+    (0.0, top, page_w, (page_h - top - bottom).max(0.0))
+}
+
 fn frame<R: Runtime>(
     app: &AppHandle<R>,
     window: &Window<R>,
-    top: f64,
+    (top, bottom): (f64, f64),
 ) -> Result<(f64, f64, f64, f64), AppError> {
     let (w, h) = page_size(app, window)?;
-    let top = if window.is_fullscreen().unwrap_or(false) {
-        0.0
-    } else {
-        top
-    };
-    Ok((0.0, top, w, (h - top).max(0.0)))
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    Ok(frame_rect(w, h, top, bottom, fullscreen))
 }
 
-fn top_logical<R: Runtime>(
+fn insets_logical<R: Runtime>(
     app: &AppHandle<R>,
     window: &Window<R>,
     inset: Inset,
-) -> Result<f64, AppError> {
+) -> Result<(f64, f64), AppError> {
     let width = page_size(app, window)?.0;
     let ratio = if inset.css_width > 0.0 {
         width / inset.css_width
     } else {
         1.0
     };
-    Ok(inset.top * ratio)
+    Ok((inset.top * ratio, inset.bottom * ratio))
 }
 
 /// Opens (replacing any existing) player webview. Must not be called from the
@@ -146,9 +164,9 @@ pub fn open<R: Runtime>(
     let window = app
         .get_window(MAIN_LABEL)
         .ok_or_else(|| storage("main window missing"))?;
-    let top = top_logical(app, &window, inset)?;
-    *TOP_LOGICAL.lock().unwrap_or_else(|e| e.into_inner()) = top;
-    let (x, y, w, h) = frame(app, &window, top)?;
+    let insets = insets_logical(app, &window, inset)?;
+    *insets_lock() = insets;
+    let (x, y, w, h) = frame(app, &window, insets)?;
 
     let nav_allow = allow.clone();
     // Start on about:blank so the content filter is attached before the first
@@ -179,7 +197,7 @@ pub fn open<R: Runtime>(
         close(app);
         return Err(storage(e));
     }
-    tracing::info!(allow = ?allow, ?inset, top, w, h, "player opened");
+    tracing::info!(allow = ?allow, ?inset, y, w, h, "player opened");
     Ok(())
 }
 
@@ -189,15 +207,15 @@ pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), A
     else {
         return Ok(());
     };
-    let top = match inset {
+    let insets = match inset {
         Some(i) => {
-            let t = top_logical(app, &window, i)?;
-            *TOP_LOGICAL.lock().unwrap_or_else(|e| e.into_inner()) = t;
+            let t = insets_logical(app, &window, i)?;
+            *insets_lock() = t;
             t
         }
-        None => *TOP_LOGICAL.lock().unwrap_or_else(|e| e.into_inner()),
+        None => *insets_lock(),
     };
-    let (x, y, w, h) = frame(app, &window, top)?;
+    let (x, y, w, h) = frame(app, &window, insets)?;
     wv.set_bounds(tauri::Rect {
         position: LogicalPosition::new(x, y).into(),
         size: LogicalSize::new(w, h).into(),
@@ -355,9 +373,187 @@ fn set_fullscreen<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, on: bool) 
     }
 }
 
+/// Progress is written to the library at most this often (plus on pause/end).
+const PERSIST_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The title playing in the player, so progress events can be attributed and
+/// "ended" is reported once per session.
+#[derive(Default)]
+pub struct Session {
+    inner: Mutex<Option<Playing>>,
+}
+
+struct Playing {
+    media: MediaKind,
+    id: u64,
+    ended_sent: bool,
+    last_saved: Option<Instant>,
+    /// Last percentage seen this session, for pauses that carry no times.
+    last_pct: Option<f32>,
+}
+
+/// What to do with one progress event.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    pub media: MediaKind,
+    pub id: u64,
+    /// Write `pct` to the library now.
+    pub persist: bool,
+    /// Emit `player:ended` (first end of this session only).
+    pub ended: bool,
+}
+
+impl Session {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Playing>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn start(&self, media: MediaKind, id: u64) {
+        *self.lock() = Some(Playing {
+            media,
+            id,
+            ended_sent: false,
+            last_saved: None,
+            last_pct: None,
+        });
+    }
+
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
+
+    /// `None` when no player session is open.
+    pub fn on_progress(&self, p: &Progress, now: Instant) -> Option<Step> {
+        let mut guard = self.lock();
+        let s = guard.as_mut()?;
+        s.last_pct = Some(progress::pct(p));
+        let ended = progress::is_ended(p) && !s.ended_sent;
+        s.ended_sent |= ended;
+        let due = s
+            .last_saved
+            .is_none_or(|t| now.duration_since(t) >= PERSIST_INTERVAL);
+        let persist = due || ended || p.event == ProgressEvent::Pause;
+        if persist {
+            s.last_saved = Some(now);
+        }
+        Some(Step {
+            media: s.media,
+            id: s.id,
+            persist,
+            ended,
+        })
+    }
+
+    /// A pause without times (vixsrc): the last known percentage to save, if any.
+    pub fn on_bare_pause(&self, now: Instant) -> Option<(MediaKind, u64, f32)> {
+        let mut guard = self.lock();
+        let s = guard.as_mut()?;
+        let pct = s.last_pct?;
+        s.last_saved = Some(now);
+        Some((s.media, s.id, pct))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_rect_insets() {
+        assert_eq!(
+            frame_rect(1920.0, 1080.0, 48.0, 0.0, false),
+            (0.0, 48.0, 1920.0, 1032.0)
+        );
+        assert_eq!(
+            frame_rect(1920.0, 1080.0, 48.0, 96.0, false),
+            (0.0, 48.0, 1920.0, 936.0)
+        );
+        assert_eq!(
+            frame_rect(1920.0, 1080.0, 48.0, 96.0, true),
+            (0.0, 0.0, 1920.0, 984.0)
+        );
+        assert_eq!(
+            frame_rect(100.0, 50.0, 48.0, 96.0, false),
+            (0.0, 48.0, 100.0, 0.0)
+        );
+    }
+
+    fn tick(event: ProgressEvent, current: f64) -> Progress {
+        Progress {
+            event,
+            current,
+            duration: 3000.0,
+        }
+    }
+
+    #[test]
+    fn session_persists_every_15s_on_pause_and_ends_once() {
+        let s = Session::default();
+        let now = Instant::now();
+        assert_eq!(
+            s.on_progress(&tick(ProgressEvent::TimeUpdate, 1.0), now),
+            None
+        );
+        s.start(MediaKind::Tv, 1399);
+        let at = |secs: u64| now + Duration::from_secs(secs);
+        let step = s
+            .on_progress(&tick(ProgressEvent::TimeUpdate, 1.0), at(0))
+            .unwrap();
+        assert!(step.persist && !step.ended);
+        assert!(
+            !s.on_progress(&tick(ProgressEvent::TimeUpdate, 5.0), at(5))
+                .unwrap()
+                .persist
+        );
+        assert!(
+            s.on_progress(&tick(ProgressEvent::Pause, 6.0), at(6))
+                .unwrap()
+                .persist
+        );
+        assert!(
+            !s.on_progress(&tick(ProgressEvent::TimeUpdate, 10.0), at(20))
+                .unwrap()
+                .persist
+        );
+        assert!(
+            s.on_progress(&tick(ProgressEvent::TimeUpdate, 25.0), at(21))
+                .unwrap()
+                .persist
+        );
+        let end = s
+            .on_progress(&tick(ProgressEvent::TimeUpdate, 2999.5), at(22))
+            .unwrap();
+        assert!(end.ended && end.persist);
+        assert!(
+            !s.on_progress(&tick(ProgressEvent::TimeUpdate, 3000.0), at(23))
+                .unwrap()
+                .ended
+        );
+        s.start(MediaKind::Tv, 1399);
+        assert!(
+            s.on_progress(&tick(ProgressEvent::TimeUpdate, 2999.5), at(24))
+                .unwrap()
+                .ended
+        );
+        s.clear();
+        assert_eq!(
+            s.on_progress(&tick(ProgressEvent::TimeUpdate, 1.0), at(25)),
+            None
+        );
+    }
+
+    #[test]
+    fn bare_pause_saves_last_known_progress_only() {
+        let s = Session::default();
+        let now = Instant::now();
+        assert_eq!(s.on_bare_pause(now), None);
+        s.start(MediaKind::Movie, 603);
+        assert_eq!(s.on_bare_pause(now), None);
+        s.on_progress(&tick(ProgressEvent::TimeUpdate, 300.0), now);
+        assert_eq!(s.on_bare_pause(now), Some((MediaKind::Movie, 603, 10.0)));
+        s.start(MediaKind::Movie, 603);
+        assert_eq!(s.on_bare_pause(now), None);
+    }
 
     #[test]
     fn control_kinds_whitelisted() {
