@@ -20,6 +20,11 @@ pub const MAIN_LABEL: &str = "main";
 /// frame; the top frame forwards those plus provider postMessage payloads to Rust.
 const INIT_SCRIPT: &str = r#"
 (() => {
+  // WebKitGTK's ManagedMediaSource throws InvalidStateError on append after a
+  // seek, so hls.js-based players (vixsrc's JW Player) go black. Hiding it
+  // makes hls.js use classic MediaSource, which seeks correctly.
+  try { delete window.ManagedMediaSource; } catch (_) {}
+  try { Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true }); } catch (_) {}
   const isTop = window.top === window;
   const toTop = (kind) => { try { window.top.postMessage({ __patina: kind }, '*'); } catch (_) {} };
   // Popup blocker: ad overlays keep swallowing clicks until window.open
@@ -174,6 +179,7 @@ pub fn open<R: Runtime>(
     let blank = url::Url::parse("about:blank").expect("static url");
     let builder = WebviewBuilder::new(PLAYER_LABEL, WebviewUrl::External(blank))
         .initialization_script_for_all_frames(INIT_SCRIPT)
+        .initialization_script_for_all_frames(probe_script())
         .on_navigation(move |u| {
             let ok = navigation_allowed(u, &nav_allow);
             tracing::info!(
@@ -189,10 +195,15 @@ pub fn open<R: Runtime>(
             NewWindowResponse::Deny
         });
 
+    // Diagnostics: `PATINA_PLAYER_UA=<string>` overrides the player's user agent.
+    let builder = match diag_env("PATINA_PLAYER_UA").ok_or(()) {
+        Ok(ua) => builder.user_agent(&ua),
+        Err(_) => builder,
+    };
     let webview = window
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(storage)?;
-    if std::env::var_os("PATINA_NO_ADBLOCK").is_none() {
+    if diag_env("PATINA_NO_ADBLOCK").is_none() {
         crate::content_filter::attach(&webview);
     } else {
         tracing::warn!("diagnostics: ad filter disabled for this player (PATINA_NO_ADBLOCK)");
@@ -459,6 +470,54 @@ impl Session {
     }
 }
 
+/// Diagnostics switches (environment variables), Linux only:
+/// - `PATINA_NO_MSE=1`: disable Media Source Extensions so players fall back to native HLS.
+/// - `PATINA_PLAYER_CONSOLE=1`: write the player's JS console to stdout (shows media/JS errors).
+#[cfg(target_os = "linux")]
+fn apply_diagnostics<R: Runtime>(webview: &tauri::Webview<R>) {
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    let no_mse = diag_env("PATINA_NO_MSE").is_some();
+    let console = diag_env("PATINA_PLAYER_CONSOLE").is_some();
+    if !no_mse && !console {
+        return;
+    }
+    let _ = webview.with_webview(move |pv| {
+        if let Some(settings) = pv.inner().settings() {
+            if no_mse {
+                settings.set_enable_mediasource(false);
+            }
+            if console {
+                settings.set_enable_write_console_messages_to_stdout(true);
+            }
+        }
+    });
+    tracing::warn!(
+        no_mse,
+        console,
+        "diagnostics: player webview settings changed"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+fn apply_diagnostics<R: Runtime>(_webview: &tauri::Webview<R>) {}
+
+/// Diagnostics: `PATINA_PROBE_JS=<file>` injects that script into every player frame.
+fn probe_script() -> String {
+    diag_env("PATINA_PROBE_JS")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
+}
+
+/// Diagnostics environment switches work in debug builds only, so a release
+/// build can't be made to inject scripts or drop the ad filter via the environment.
+fn diag_env(name: &str) -> Option<String> {
+    if cfg!(debug_assertions) {
+        std::env::var(name).ok()
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,30 +681,3 @@ mod tests {
         }
     }
 }
-
-/// Diagnostics switches (environment variables), Linux only:
-/// - `PATINA_NO_MSE=1`: disable Media Source Extensions so players fall back to native HLS.
-/// - `PATINA_PLAYER_CONSOLE=1`: write the player's JS console to stdout (shows media/JS errors).
-#[cfg(target_os = "linux")]
-fn apply_diagnostics<R: Runtime>(webview: &tauri::Webview<R>) {
-    use webkit2gtk::{SettingsExt, WebViewExt};
-    let no_mse = std::env::var_os("PATINA_NO_MSE").is_some();
-    let console = std::env::var_os("PATINA_PLAYER_CONSOLE").is_some();
-    if !no_mse && !console {
-        return;
-    }
-    let _ = webview.with_webview(move |pv| {
-        if let Some(settings) = pv.inner().settings() {
-            if no_mse {
-                settings.set_enable_mediasource(false);
-            }
-            if console {
-                settings.set_enable_write_console_messages_to_stdout(true);
-            }
-        }
-    });
-    tracing::warn!(no_mse, console, "diagnostics: player webview settings changed");
-}
-
-#[cfg(not(target_os = "linux"))]
-fn apply_diagnostics<R: Runtime>(_webview: &tauri::Webview<R>) {}
