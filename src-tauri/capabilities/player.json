@@ -7,20 +7,24 @@
   ],
   "remote": {
     "urls": [
+      "https://vidcore.io/*",
+      "https://*.vidcore.io/*",
+      "https://vidrock.net/*",
+      "https://*.vidrock.net/*",
       "https://vixsrc.to/*",
       "https://*.vixsrc.to/*",
       "https://vidfast.pro/*",
       "https://*.vidfast.pro/*",
-      "https://vidking.net/*",
-      "https://*.vidking.net/*",
-      "https://vidrock.net/*",
-      "https://*.vidrock.net/*",
+      "https://vidfast.vc/*",
+      "https://*.vidfast.vc/*",
       "https://vidsrc.mov/*",
       "https://*.vidsrc.mov/*",
-      "https://vidcore.io/*",
-      "https://*.vidcore.io/*",
+      "https://vidsrc.sh/*",
+      "https://*.vidsrc.sh/*",
       "https://vsembed.ru/*",
-      "https://*.vsembed.ru/*"
+      "https://*.vsembed.ru/*",
+      "https://vidking.net/*",
+      "https://*.vidking.net/*"
     ]
   },
   "permissions": [

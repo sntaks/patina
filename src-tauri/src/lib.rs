@@ -31,21 +31,31 @@ async fn player_close(app: AppHandle) {
 }
 
 #[tauri::command]
-fn player_event(app: AppHandle, webview: tauri::Webview, payload: serde_json::Value) {
+fn player_event(
+    app: AppHandle,
+    webview: tauri::Webview,
+    throttle: tauri::State<'_, player::Throttle>,
+    payload: serde_json::Value,
+) {
     if webview.label() != player::PLAYER_LABEL {
         return;
     }
-    if let Some(kind) = payload.get("patina").and_then(|k| k.as_str()) {
-        if kind != "active" {
-            tracing::info!(kind, "player control");
-        }
-        if !player::control(&app, kind) && kind != "active" {
+    let now = std::time::Instant::now();
+    if let Some(kind) = payload.get("patina") {
+        let Some(c) = kind.as_str().and_then(player::Control::parse) else {
             return;
+        };
+        if throttle.allow_control(c, now) && player::control(&app, c) {
+            let _ = app.emit_to(player::MAIN_LABEL, "player:event", payload);
         }
-    } else {
-        tracing::info!(%payload, "player event");
+        return;
     }
-    let _ = app.emit("player:event", payload);
+    let text = payload.to_string();
+    if !throttle.allow_provider(text.len(), now) {
+        return;
+    }
+    tracing::debug!(payload = %text.chars().take(300).collect::<String>(), "player event");
+    let _ = app.emit_to(player::MAIN_LABEL, "player:event", payload);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -58,6 +68,7 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        .manage(player::Throttle::default())
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Resized(_) = event

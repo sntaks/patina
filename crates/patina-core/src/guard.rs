@@ -1,5 +1,5 @@
-//! Navigation guard for the player webview: decides which hosts an embed may
-//! load as its top-level document.
+//! Navigation guard for the player webview: decides which URLs the embed's
+//! frames may navigate to.
 
 use url::Url;
 
@@ -20,13 +20,14 @@ pub fn host_allowed(host: &str, allow: &[String]) -> bool {
     })
 }
 
-/// Navigation is allowed to http(s) URLs on an allowlisted host, to `about:`
+/// Applies to navigations of the player's frames, not only the top document.
+/// Navigation is allowed to https URLs on an allowlisted host, to `about:`
 /// and `data:` documents (players use them for frames and seeking), and to
 /// `blob:` URLs created by an allowlisted origin (HLS/MSE playback).
 /// Everything else is denied.
 pub fn navigation_allowed(url: &Url, allow: &[String]) -> bool {
     match url.scheme() {
-        "http" | "https" => url.host_str().is_some_and(|h| host_allowed(h, allow)),
+        "https" => url.host_str().is_some_and(|h| host_allowed(h, allow)),
         "about" | "data" => true,
         "blob" => match url.origin() {
             url::Origin::Tuple(_, host, _) => host_allowed(&host.to_string(), allow),
@@ -73,7 +74,8 @@ mod tests {
     fn navigation_rules_per_scheme() {
         let ok = |s: &str| navigation_allowed(&Url::parse(s).unwrap(), &allow());
         assert!(ok("https://vixsrc.to/movie/603"));
-        assert!(ok("http://cdn.vixsrc.to/x"));
+        assert!(ok("https://cdn.vixsrc.to/x"));
+        assert!(!ok("http://vixsrc.to/x"));
         assert!(ok("about:blank"));
         assert!(ok("blob:https://vixsrc.to/3f2a-11"));
         assert!(!ok("blob:https://ads.example.com/3f2a"));

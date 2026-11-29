@@ -1,15 +1,18 @@
 //! The guarded player: a child webview over the main window that loads a
-//! provider's embed URL as its top-level document.
+//! provider's embed URL. `on_navigation` gates navigations of its frames
+//! (see `patina_core::guard`); `on_new_window` denies every popup.
 
 use patina_core::error::AppError;
 use patina_core::guard::navigation_allowed;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, WebviewUrl, Window};
 
 pub const PLAYER_LABEL: &str = "player";
-const MAIN_LABEL: &str = "main";
+pub const MAIN_LABEL: &str = "main";
 
 /// Runs in every frame. Sub-frames forward Esc and pointer activity to the top
 /// frame; the top frame forwards those plus provider postMessage payloads to Rust.
@@ -26,7 +29,12 @@ const INIT_SCRIPT: &str = r#"
     return w;
   };
   try {
-    Object.defineProperty(window, 'open', { value: () => { toTop('popup'); return fakeWindow(); }, writable: false, configurable: false });
+    let lastPopup = 0;
+    Object.defineProperty(window, 'open', { value: () => {
+      const now = Date.now();
+      if (now - lastPopup > 1000) { lastPopup = now; toTop('popup'); }
+      return fakeWindow();
+    }, writable: false, configurable: false });
   } catch (_) {}
   let lastMove = 0;
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape') toTop('esc'); }, true);
@@ -42,15 +50,25 @@ const INIT_SCRIPT: &str = r#"
     const ipc = window.__TAURI_INTERNALS__;
     if (ipc) ipc.invoke('player_event', { payload }).catch(() => {});
   };
-  let lastProvider = 0;
+  const CONTROLS = ['esc', 'active', 'fs-enter', 'fs-exit', 'popup'];
+  const lastByType = new Map();
   window.addEventListener('message', (e) => {
     const d = e.data;
-    if (d && typeof d === 'object' && d.__patina) { send({ patina: d.__patina }); return; }
-    const now = Date.now();
-    if (now - lastProvider < 1000) return;
-    lastProvider = now;
+    if (d && typeof d === 'object' && typeof d.__patina === 'string') {
+      if (CONTROLS.includes(d.__patina)) send({ patina: d.__patina });
+      return;
+    }
     let data = d;
     if (typeof d === 'string') { try { data = JSON.parse(d); } catch (_) { data = { raw: d.slice(0, 500) }; } }
+    // Play/pause state changes always pass; everything else is 1/s per type.
+    const type = (data && data.type) || 'other';
+    const ev = data && data.data && data.data.event;
+    if (!(type === 'PLAYER_EVENT' && ev && ev !== 'timeupdate')) {
+      const key = type + ':' + (ev || '');
+      const now = Date.now();
+      if (now - (lastByType.get(key) || 0) < 1000) return;
+      lastByType.set(key, now);
+    }
     try { send({ origin: e.origin, data: JSON.parse(JSON.stringify(data)) }); } catch (_) {}
   });
 })();
@@ -144,7 +162,7 @@ pub fn open<R: Runtime>(
             ok
         })
         .on_new_window(|u, _| {
-            tracing::info!(host = u.host_str().unwrap_or("-"), "player popup blocked");
+            tracing::debug!(host = u.host_str().unwrap_or("-"), "player popup blocked");
             NewWindowResponse::Deny
         });
 
@@ -194,34 +212,106 @@ pub fn close<R: Runtime>(app: &AppHandle<R>) {
 
 const EXIT_FULLSCREEN_JS: &str = "try{if(document.fullscreenElement)document.exitFullscreen();if(document.webkitFullscreenElement)document.webkitExitFullscreen();}catch(_){}";
 
-/// Handles a control message from the player's init script. Returns true when
-/// the message should also reach the UI (only Esc outside fullscreen).
-pub fn control<R: Runtime>(app: &AppHandle<R>, kind: &str) -> bool {
+/// Control messages the init script may send. Anything else is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Esc,
+    Active,
+    FsEnter,
+    FsExit,
+    Popup,
+}
+
+impl Control {
+    pub fn parse(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "esc" => Self::Esc,
+            "active" => Self::Active,
+            "fs-enter" => Self::FsEnter,
+            "fs-exit" => Self::FsExit,
+            "popup" => Self::Popup,
+            _ => return None,
+        })
+    }
+
+    fn min_interval(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Esc => 200,
+            Self::FsEnter | Self::FsExit => 300,
+            Self::Active | Self::Popup => 1000,
+        })
+    }
+}
+
+/// Largest provider payload accepted, serialised (bytes).
+pub const MAX_PROVIDER_PAYLOAD: usize = 4096;
+/// Minimum gap between accepted provider payloads.
+const PROVIDER_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Rust-side rate limit. The page's own throttle is not a trust boundary:
+/// the provider document can call `player_event` directly.
+#[derive(Default)]
+pub struct Throttle {
+    last: Mutex<HashMap<&'static str, Instant>>,
+}
+
+impl Throttle {
+    fn allow_key(&self, key: &'static str, gap: Duration, now: Instant) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        match last.get(key) {
+            Some(t) if now.duration_since(*t) < gap => false,
+            _ => {
+                last.insert(key, now);
+                true
+            }
+        }
+    }
+
+    pub fn allow_control(&self, c: Control, now: Instant) -> bool {
+        let key = match c {
+            Control::Esc => "esc",
+            Control::Active => "active",
+            Control::FsEnter => "fs-enter",
+            Control::FsExit => "fs-exit",
+            Control::Popup => "popup",
+        };
+        self.allow_key(key, c.min_interval(), now)
+    }
+
+    pub fn allow_provider(&self, payload_len: usize, now: Instant) -> bool {
+        payload_len <= MAX_PROVIDER_PAYLOAD && self.allow_key("provider", PROVIDER_INTERVAL, now)
+    }
+}
+
+/// Applies a control message. Returns true when it should also reach the UI
+/// (Esc outside fullscreen, and activity pings).
+pub fn control<R: Runtime>(app: &AppHandle<R>, c: Control) -> bool {
     let Some(window) = app.get_window(MAIN_LABEL) else {
         return false;
     };
     let fullscreen = window.is_fullscreen().unwrap_or(false);
-    match kind {
-        "esc" if fullscreen => {
+    match c {
+        Control::Esc if fullscreen => {
             set_fullscreen(app, &window, false);
             false
         }
-        "esc" => true,
-        "fs-enter" => {
-            set_fullscreen(app, &window, true);
+        Control::Esc | Control::Active => true,
+        Control::FsEnter => {
+            if !fullscreen {
+                set_fullscreen(app, &window, true);
+            }
             false
         }
-        "fs-exit" => {
+        Control::FsExit => {
             if fullscreen {
                 set_fullscreen(app, &window, false);
             }
             false
         }
-        "popup" => {
-            tracing::info!("player window.open neutralised");
+        Control::Popup => {
+            tracing::debug!("player window.open neutralised");
             false
         }
-        _ => false,
     }
 }
 
@@ -235,5 +325,56 @@ fn set_fullscreen<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, on: bool) 
     tracing::info!(on, "player fullscreen");
     if let Err(e) = fit(app, None) {
         tracing::warn!(error = %e, "player fit failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_kinds_whitelisted() {
+        assert_eq!(Control::parse("esc"), Some(Control::Esc));
+        assert_eq!(Control::parse("fs-enter"), Some(Control::FsEnter));
+        assert_eq!(Control::parse("ESC"), None);
+        assert_eq!(Control::parse(&"x".repeat(10_000)), None);
+    }
+
+    #[test]
+    fn throttle_limits_per_kind() {
+        let t = Throttle::default();
+        let now = Instant::now();
+        assert!(t.allow_control(Control::FsEnter, now));
+        assert!(!t.allow_control(Control::FsEnter, now + Duration::from_millis(100)));
+        assert!(t.allow_control(Control::Esc, now + Duration::from_millis(100)));
+        assert!(t.allow_control(Control::FsEnter, now + Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn oversized_provider_payload_dropped() {
+        let t = Throttle::default();
+        let now = Instant::now();
+        assert!(!t.allow_provider(MAX_PROVIDER_PAYLOAD + 1, now));
+        assert!(t.allow_provider(100, now));
+        assert!(!t.allow_provider(100, now + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn player_capability_covers_every_allowlisted_host() {
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/player.json")).unwrap();
+        let urls: Vec<&str> = cap["remote"]["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|u| u.as_str())
+            .collect();
+        for p in patina_core::providers::providers() {
+            for host in patina_core::guard::allowlist_for(p) {
+                for want in [format!("https://{host}/*"), format!("https://*.{host}/*")] {
+                    assert!(urls.contains(&want.as_str()), "player.json missing {want}");
+                }
+            }
+        }
     }
 }
