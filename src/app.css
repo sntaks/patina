@@ -82,16 +82,23 @@ body {
 
 body {
   min-height: 100vh;
-  background:
-    radial-gradient(1200px 600px at 85% -10%, rgba(76, 195, 165, 0.1), transparent 60%),
-    var(--bg);
-  background-attachment: fixed;
+  background: var(--bg);
   color: var(--text);
   font-family: var(--font);
   font-size: var(--fs-md);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
+}
+
+/* Verdigris glow: a fixed layer composited once, not a body background repainted on scroll. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(1200px 600px at 85% -10%, rgba(76, 195, 165, 0.1), transparent 60%);
 }
 
 a {

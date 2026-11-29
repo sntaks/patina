@@ -25,8 +25,10 @@
 
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      if (e.key === "/" && !typing) {
+      const t = e.target as HTMLElement | null;
+      const typing =
+        t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || !!t?.isContentEditable;
+      if (e.key === "/" && !typing && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         openSearch();
       }
@@ -38,7 +40,9 @@
   $effect(() => {
     if ((page.url.pathname as string) === "/search") {
       searching = true;
-      query = page.url.searchParams.get("q") ?? query;
+      const q = page.url.searchParams.get("q") ?? "";
+      // Never overwrite what the user is typing; only sync when the box isn't focused.
+      if (document.activeElement !== input && q !== query.trim()) query = q;
     }
   });
 
@@ -67,7 +71,7 @@
   const active = (href: string) => (href === "/" ? page.url.pathname === "/" : page.url.pathname.startsWith(href));
 </script>
 
-<nav class="nav" class:solid>
+<nav class="nav" class:solid aria-label="Main">
   <a class="brand" href="/" aria-label="Patina home">PATINA</a>
   <div class="links">
     {#each links as l (l.href)}
@@ -76,7 +80,7 @@
   </div>
   <div class="tools">
     <div class="search" class:open={searching}>
-      <button class="icon-btn" aria-label="Search (/)" onclick={openSearch}><Icon name="search" /></button>
+      <button class="icon-btn" aria-label="Search (/)" aria-expanded={searching} onclick={openSearch}><Icon name="search" /></button>
       <input
         bind:this={input}
         bind:value={query}
@@ -104,13 +108,19 @@
     gap: var(--s6);
     padding: 0 var(--gutter);
     background: linear-gradient(180deg, rgba(0, 0, 0, 0.6), transparent);
-    transition:
-      background-color var(--t-med) var(--ease),
-      box-shadow var(--t-med) var(--ease);
   }
-  .nav.solid {
+  .nav::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
     background: rgba(9, 28, 24, 0.95);
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    transition: opacity var(--t-med) var(--ease);
+  }
+  .nav.solid::before {
+    opacity: 1;
   }
   .brand {
     font-weight: 900;
@@ -167,6 +177,10 @@
   .search.open {
     background: var(--scrim);
     border-color: var(--line);
+  }
+  .search:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
   }
   .search.open input {
     width: 240px;

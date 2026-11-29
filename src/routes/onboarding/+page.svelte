@@ -43,6 +43,7 @@
         bind:value={token}
         type="password"
         autocomplete="off"
+        data-lpignore="true"
         spellcheck="false"
         placeholder="eyJhbGciOi…"
         aria-invalid={error ? "true" : undefined}
@@ -125,7 +126,7 @@
     font-size: var(--fs-sm);
   }
   .help {
-    color: var(--faint);
+    color: var(--muted);
   }
   .error {
     color: var(--danger);

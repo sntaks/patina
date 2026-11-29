@@ -5,7 +5,7 @@
 
 <div class="stack" role="status" aria-live="polite">
   {#each toasts as t (t.id)}
-    <div class="toast" class:error={t.kind === "error"}>
+    <div class="toast" class:error={t.kind === "error"} role={t.kind === "error" ? "alert" : undefined}>
       <span>{t.message}</span>
       <button class="icon-btn" aria-label="Dismiss" onclick={() => dismiss(t.id)}><Icon name="close" /></button>
     </div>

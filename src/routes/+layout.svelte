@@ -1,5 +1,6 @@
 <script lang="ts">
   import "../app.css";
+  import { onMount } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { tokenStatus } from "$lib/api";
@@ -11,17 +12,23 @@
 
   const bare = $derived(page.url.pathname.startsWith("/onboarding") || page.url.pathname.startsWith("/watch"));
 
-  $effect(() => {
+  // Hold the app until the token check resolves, so Home never flashes before onboarding.
+  let ready = $state(false);
+
+  onMount(() => {
     tokenStatus()
-      .then((ok) => {
-        if (!ok && !page.url.pathname.startsWith("/onboarding")) goto("/onboarding", { replaceState: true });
+      .then(async (ok) => {
+        if (!ok && !page.url.pathname.startsWith("/onboarding")) await goto("/onboarding", { replaceState: true });
       })
-      .catch(toastError);
+      .catch(toastError)
+      .finally(() => (ready = true));
   });
 </script>
 
-{#if !bare}
-  <Nav />
+{#if ready}
+  {#if !bare}
+    <Nav />
+  {/if}
+  {@render children()}
 {/if}
-{@render children()}
 <Toast />
