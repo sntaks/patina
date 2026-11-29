@@ -1,12 +1,5 @@
-<main class="home-placeholder">
-  <p>Home rails arrive in the next task.</p>
-</main>
+<script lang="ts">
+  import BrowsePage from "$lib/components/BrowsePage.svelte";
+</script>
 
-<style>
-  .home-placeholder {
-    min-height: 100vh;
-    display: grid;
-    place-items: center;
-    color: var(--faint);
-  }
-</style>
+<BrowsePage page="home" media={null} />

@@ -27,6 +27,10 @@
 
   --danger: #f08a7a;
 
+  /* Browse surfaces */
+  --hero-tint: rgba(16, 60, 50, 0.55);
+  --panel-top: #16312a;
+
   /* Type */
   --font: "Archivo Variable", system-ui, sans-serif;
   --title-wdth: 66;

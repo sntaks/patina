@@ -1,0 +1,366 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    continueList,
+    getGenres,
+    getHero,
+    getLayout,
+    getRail,
+    onCacheUpdated,
+    type Card as CardData,
+    type ContinueEntry,
+    type HeroItem,
+    type MediaKind,
+    type Page,
+    type Rail as RailData,
+    type RailKey,
+  } from "$lib/api";
+  import { toastError } from "$lib/stores/toast.svelte";
+  import Card from "./Card.svelte";
+  import ContinueCard from "./ContinueCard.svelte";
+  import Hero from "./Hero.svelte";
+  import Rail from "./Rail.svelte";
+
+  let { page, media }: { page: Page; media: MediaKind | null } = $props();
+
+  const SKELETON_COUNT = 10;
+  const ERROR = "error";
+
+  const id = (key: RailKey) => JSON.stringify(key);
+  const isRanked = (key: RailKey) => key.kind === "trending_day" || key.kind === "trending_week";
+
+  /**
+   * Whether a `cache:updated` key belongs to a rail. The Rust side emits the TMDB cache
+   * key (`tmdb:{path}?{sorted query}`, see `get_json` in tmdb.rs), not `RailKey::cache_key`.
+   * Rebuilding the full query is impractical, so match on the request path, and for a
+   * genre rail on its `with_genres` param too.
+   */
+  function matches(key: RailKey, cacheKey: string): boolean {
+    if (cacheKey === railCacheKey(key)) return true;
+    const path = tmdbPath(key);
+    if (!path || !cacheKey.startsWith(`tmdb:${path}?`)) return false;
+    // Params are sorted, so `with_genres` is the last one of a discover request.
+    return key.kind !== "genre" || cacheKey.endsWith(`with_genres=${key.args[1]}`);
+  }
+
+  function railCacheKey(key: RailKey): string {
+    switch (key.kind) {
+      case "continue_watching":
+      case "now_playing":
+      case "on_the_air":
+        return `rail:${key.kind}`;
+      case "genre":
+        return `rail:genre:${key.args[0]}:${key.args[1]}`;
+      case "recommendations":
+        return `rail:recs:${key.args[0]}:${key.args[1]}`;
+      default:
+        return `rail:${key.kind}:${key.args}`;
+    }
+  }
+
+  function tmdbPath(key: RailKey): string | null {
+    switch (key.kind) {
+      case "continue_watching":
+        return null;
+      case "trending_day":
+        return `/trending/${key.args}/day`;
+      case "trending_week":
+        return `/trending/${key.args}/week`;
+      case "popular":
+        return `/${key.args}/popular`;
+      case "top_rated":
+        return `/${key.args}/top_rated`;
+      case "now_playing":
+        return "/movie/now_playing";
+      case "on_the_air":
+        return "/tv/on_the_air";
+      case "genre":
+        return `/discover/${key.args[0]}`;
+      case "recommendations":
+        return `/${key.args[0]}/${key.args[1]}/recommendations`;
+    }
+  }
+
+  let keys = $state<RailKey[]>([]);
+  let layoutLoaded = $state(false);
+  let layoutFailed = $state(false);
+  let hero = $state<HeroItem[] | null>(null);
+  let heroPending = $state(true);
+  let rails = $state<Record<string, RailData | typeof ERROR>>({});
+  let continues = $state<ContinueEntry[] | null>(null);
+
+  let genres = $state<[number, string][]>([]);
+  let genreId = $state<number | null>(null);
+  let grid = $state<CardData[] | null>(null);
+  let gridFailed = $state(false);
+
+  let run = 0;
+  let toasted = false;
+
+  function fail(e: unknown) {
+    if (toasted) return;
+    toasted = true;
+    toastError(e);
+  }
+
+  const railKeys = $derived(keys.filter((k) => k.kind !== "continue_watching"));
+  const everythingFailed = $derived(
+    layoutFailed || (layoutLoaded && railKeys.length > 0 && railKeys.every((k) => rails[id(k)] === ERROR)),
+  );
+
+  function load() {
+    const mine = ++run;
+    toasted = false;
+    keys = [];
+    layoutLoaded = false;
+    layoutFailed = false;
+    hero = null;
+    heroPending = true;
+    rails = {};
+    continues = null;
+
+    getHero(media ?? "movie")
+      .then((h) => mine === run && (hero = h))
+      .catch(fail)
+      .finally(() => mine === run && (heroPending = false));
+
+    getLayout(page)
+      .then((layout) => {
+        if (mine !== run) return;
+        keys = layout;
+        layoutLoaded = true;
+        for (const key of layout) {
+          if (key.kind === "continue_watching") {
+            continueList()
+              .then((c) => mine === run && (continues = c))
+              .catch((e) => {
+                if (mine !== run) return;
+                continues = [];
+                fail(e);
+              });
+          } else {
+            getRail(key)
+              .then((r) => mine === run && (rails[id(key)] = r))
+              .catch((e) => {
+                if (mine !== run) return;
+                rails[id(key)] = ERROR;
+                fail(e);
+              });
+          }
+        }
+      })
+      .catch((e) => {
+        if (mine !== run) return;
+        layoutFailed = true;
+        fail(e);
+      });
+  }
+
+  function refetch(cacheKey: string) {
+    const mine = run;
+    for (const key of railKeys) {
+      if (!matches(key, cacheKey)) continue;
+      getRail(key)
+        .then((r) => mine === run && (rails[id(key)] = r))
+        .catch(() => {});
+    }
+  }
+
+  async function pickGenre(gid: number | null) {
+    genreId = gid;
+    grid = null;
+    gridFailed = false;
+    if (gid === null || !media) return;
+    try {
+      const r = await getRail({ kind: "genre", args: [media, gid] });
+      if (genreId === gid) grid = r.items;
+    } catch (e) {
+      if (genreId !== gid) return;
+      gridFailed = true;
+      toastError(e);
+    }
+  }
+
+  onMount(() => {
+    load();
+    if (media) {
+      getGenres(media)
+        .then((g) => (genres = g))
+        .catch(() => {});
+    }
+    let off: (() => void) | undefined;
+    let gone = false;
+    onCacheUpdated(refetch)
+      .then((u) => (gone ? u() : (off = u)))
+      .catch(() => {});
+    return () => {
+      gone = true;
+      run++;
+      off?.();
+    };
+  });
+</script>
+
+{#if everythingFailed}
+  <main class="empty">
+    <p>Couldn't load titles. Check your connection, then try again.</p>
+    <button class="btn btn-play" onclick={load}>Retry</button>
+  </main>
+{:else}
+  {#if hero && hero.length > 0}
+    <Hero items={hero} />
+  {:else if heroPending}
+    <div class="hero-skel" aria-hidden="true"></div>
+  {:else}
+    <div class="nav-gap"></div>
+  {/if}
+
+  <main class:overlap={hero && hero.length > 0}>
+    {#if media && genres.length > 0}
+      <div class="chips" role="group" aria-label="Genres">
+        <button class="chip" aria-pressed={genreId === null} onclick={() => pickGenre(null)}>All</button>
+        {#each genres as [gid, name] (gid)}
+          <button class="chip" aria-pressed={genreId === gid} onclick={() => pickGenre(gid)}>{name}</button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if genreId !== null}
+      {#if gridFailed}
+        <p class="note">Couldn't load this genre. Try another, or pick All.</p>
+      {:else if grid === null}
+        <div class="grid" aria-hidden="true">
+          {#each { length: 18 } as _, i (i)}<div class="skel poster"></div>{/each}
+        </div>
+      {:else if grid.length === 0}
+        <p class="note">Nothing here yet.</p>
+      {:else}
+        <div class="grid">
+          {#each grid as card (card.media + card.id)}<Card {card} />{/each}
+        </div>
+      {/if}
+    {:else}
+      {#each keys as key (id(key))}
+        {#if key.kind === "continue_watching"}
+          {#if continues && continues.length > 0}
+            <Rail title="Continue Watching" count={continues.length}>
+              {#each continues as entry (entry.media + entry.tmdb_id)}
+                <ContinueCard
+                  {entry}
+                  onremoved={() =>
+                    (continues = continues?.filter((c) => !(c.media === entry.media && c.tmdb_id === entry.tmdb_id)) ?? null)}
+                />
+              {/each}
+            </Rail>
+          {/if}
+        {:else}
+          {@const r = rails[id(key)]}
+          {#if r === undefined}
+            <Rail count={0}>
+              {#each { length: SKELETON_COUNT } as _, i (i)}
+                <div class="skel" class:poster={!isRanked(key)} class:ranked={isRanked(key)}></div>
+              {/each}
+            </Rail>
+          {:else if r !== ERROR && r.items.length > 0}
+            <Rail title={r.title} count={r.items.length}>
+              {#each r.items as card (card.media + card.id)}<Card {card} />{/each}
+            </Rail>
+          {/if}
+        {/if}
+      {/each}
+    {/if}
+  </main>
+{/if}
+
+<style>
+  .hero-skel {
+    height: min(82vh, 780px);
+    min-height: 520px;
+    background: var(--surface);
+  }
+  .nav-gap {
+    height: var(--nav-h);
+  }
+  main {
+    position: relative;
+    z-index: 5;
+    padding-bottom: var(--s8);
+  }
+  main.overlap {
+    margin-top: -6vh;
+  }
+  .empty {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s4);
+    color: var(--muted);
+    text-align: center;
+  }
+  .empty p {
+    margin: 0;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    padding: 0 var(--gutter) var(--s5);
+  }
+  .chip {
+    height: 34px;
+    padding: 0 var(--s4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    transition:
+      background-color var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+  .chip:hover {
+    color: var(--text);
+    background: var(--raise);
+  }
+  .chip[aria-pressed="true"] {
+    background: var(--accent-wash);
+    border-color: var(--accent-lo);
+    color: var(--accent-hi);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: var(--s6) var(--s3);
+    padding: 0 var(--gutter) 96px;
+    --card-w: 100%;
+  }
+  .note {
+    padding: var(--s7) var(--gutter);
+    color: var(--muted);
+  }
+  .skel {
+    flex: 0 0 auto;
+    border-radius: var(--r-md);
+    background: var(--surface);
+    animation: pulse 1.4s ease-in-out infinite alternate;
+  }
+  .skel.poster {
+    width: 168px;
+    aspect-ratio: 2 / 3;
+  }
+  .skel.ranked {
+    width: 232px;
+    aspect-ratio: 232 / 219;
+  }
+  .grid .skel.poster {
+    width: 100%;
+  }
+  @keyframes pulse {
+    to {
+      opacity: 0.55;
+    }
+  }
+</style>
