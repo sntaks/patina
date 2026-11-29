@@ -178,9 +178,8 @@ mod imp {
             ms = pending.started.elapsed().as_millis() as u64,
             "content filter {past}"
         );
-        if pending.saving {
-            remove_stale(&pending.dir);
-        }
+        // The current filter is in place (compiled or loaded), so older ones can go.
+        remove_stale(&pending.dir);
         if let Some(tx) = pending.tx.take() {
             let _ = tx.send(true);
         }

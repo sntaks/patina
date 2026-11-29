@@ -24,7 +24,9 @@ const INIT_SCRIPT: &str = r#"
   // seek, so hls.js-based players (vixsrc's JW Player) go black. Hiding it
   // makes hls.js use classic MediaSource, which seeks correctly.
   try { delete window.ManagedMediaSource; } catch (_) {}
-  try { Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true }); } catch (_) {}
+  if (window.ManagedMediaSource) {
+    try { Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true, writable: true }); } catch (_) {}
+  }
   const isTop = window.top === window;
   const toTop = (kind) => { try { window.top.postMessage({ __patina: kind }, '*'); } catch (_) {} };
   // Popup blocker: ad overlays keep swallowing clicks until window.open
@@ -179,7 +181,6 @@ pub fn open<R: Runtime>(
     let blank = url::Url::parse("about:blank").expect("static url");
     let builder = WebviewBuilder::new(PLAYER_LABEL, WebviewUrl::External(blank))
         .initialization_script_for_all_frames(INIT_SCRIPT)
-        .initialization_script_for_all_frames(probe_script())
         .on_navigation(move |u| {
             let ok = navigation_allowed(u, &nav_allow);
             tracing::info!(
@@ -195,11 +196,14 @@ pub fn open<R: Runtime>(
             NewWindowResponse::Deny
         });
 
-    // Diagnostics: `PATINA_PLAYER_UA=<string>` overrides the player's user agent.
-    let builder = match diag_env("PATINA_PLAYER_UA").ok_or(()) {
-        Ok(ua) => builder.user_agent(&ua),
-        Err(_) => builder,
-    };
+    // Diagnostics (debug builds only): a probe script and a user-agent override.
+    let mut builder = builder;
+    if let Some(probe) = probe_script() {
+        builder = builder.initialization_script_for_all_frames(probe);
+    }
+    if let Some(ua) = diag_env("PATINA_PLAYER_UA") {
+        builder = builder.user_agent(&ua);
+    }
     let webview = window
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(storage)?;
@@ -502,10 +506,8 @@ fn apply_diagnostics<R: Runtime>(webview: &tauri::Webview<R>) {
 fn apply_diagnostics<R: Runtime>(_webview: &tauri::Webview<R>) {}
 
 /// Diagnostics: `PATINA_PROBE_JS=<file>` injects that script into every player frame.
-fn probe_script() -> String {
-    diag_env("PATINA_PROBE_JS")
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default()
+fn probe_script() -> Option<String> {
+    diag_env("PATINA_PROBE_JS").and_then(|p| std::fs::read_to_string(p).ok())
 }
 
 /// Diagnostics environment switches work in debug builds only, so a release
