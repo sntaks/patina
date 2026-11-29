@@ -52,6 +52,32 @@ pub fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// Writes `bytes` to `file` via a unique temp file and a rename, so readers
+/// never see a partial file.
+pub(crate) async fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    let storage = |e: std::io::Error| AppError::Storage(e.to_string());
+    let dir = file.parent().expect("resolved path has a parent");
+    let name = file
+        .file_name()
+        .expect("resolved path has a file name")
+        .to_string_lossy();
+    tokio::fs::create_dir_all(dir).await.map_err(storage)?;
+    let tmp = dir.join(format!(
+        "{name}.tmp-{}-{}",
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(e) = tokio::fs::write(&tmp, bytes).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(storage(e));
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, file).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(storage(e));
+    }
+    Ok(())
+}
+
 pub struct ImageCache {
     root: PathBuf,
     http: reqwest::Client,
@@ -89,22 +115,7 @@ impl ImageCache {
             });
         }
         let bytes = resp.bytes().await.map_err(net)?.to_vec();
-        let storage = |e: std::io::Error| AppError::Storage(e.to_string());
-        let dir = file.parent().expect("resolved path has a parent");
-        tokio::fs::create_dir_all(dir).await.map_err(storage)?;
-        let tmp = dir.join(format!(
-            "{name}.tmp-{}-{}",
-            std::process::id(),
-            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        if let Err(e) = tokio::fs::write(&tmp, &bytes).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(storage(e));
-        }
-        if let Err(e) = tokio::fs::rename(&tmp, &file).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(storage(e));
-        }
+        write_atomic(&file, &bytes).await?;
         Ok(bytes)
     }
 }

@@ -26,4 +26,8 @@ serde_json = "1"
 tracing = "0.1.44"
 url = "2.5.9"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+tokio = { version = "1.54.1", features = ["sync"] }
 
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"
