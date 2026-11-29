@@ -33,6 +33,17 @@ pub struct Cache {
     inner: Arc<Inner>,
 }
 
+struct InFlightGuard {
+    inner: Arc<Inner>,
+    key: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        lock(&self.inner.in_flight).remove(&self.key);
+    }
+}
+
 fn storage(e: rusqlite::Error) -> AppError {
     AppError::Storage(e.to_string())
 }
@@ -156,7 +167,12 @@ impl Cache {
         }
         let cache = self.clone();
         let key = key.to_string();
+        let _guard = InFlightGuard {
+            inner: self.inner.clone(),
+            key: key.clone(),
+        };
         tokio::spawn(async move {
+            let _guard = _guard;
             let result = match fetch().await {
                 Ok(value) => cache.put(&key, &value, ttl),
                 Err(e) => Err(e),
@@ -165,7 +181,6 @@ impl Cache {
                 Ok(()) => on_refresh(&key),
                 Err(e) => tracing::warn!(key = %key, kind = e.kind(), "cache refresh failed"),
             }
-            lock(&cache.inner.in_flight).remove(&key);
         });
     }
 
@@ -342,6 +357,54 @@ mod tests {
                 || async { Err(AppError::NoToken) },
                 |_| {},
             )
+            .await
+            .unwrap();
+        assert_eq!(now, json!({"new": true}));
+    }
+
+    #[tokio::test]
+    async fn refresh_retries_after_panicking_fetch() {
+        let cache = Cache::open_in_memory().unwrap();
+        cache
+            .put_at("k", "{\"old\":true}", now_secs() - 1000, 10)
+            .unwrap();
+        let ttl = Duration::from_secs(10);
+        cache
+            .get_or_fetch(
+                "k",
+                ttl,
+                || async {
+                    panic!("fetch panicked");
+                    #[allow(unreachable_code)]
+                    Ok(json!(null))
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+        cache.wait_idle().await;
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = Mutex::new(Some(tx));
+        cache
+            .get_or_fetch(
+                "k",
+                ttl,
+                || async { Ok(json!({"new": true})) },
+                move |key| {
+                    if let Some(tx) = lock(&tx).take() {
+                        let _ = tx.send(key.to_string());
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let now = cache
+            .get_or_fetch("k", ttl, || async { Err(AppError::NoToken) }, |_| {})
             .await
             .unwrap();
         assert_eq!(now, json!({"new": true}));
