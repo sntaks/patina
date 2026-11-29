@@ -1,0 +1,6 @@
+plans/
+/target
+/src-tauri/target
+/node_modules
+/build
+/.svelte-kit
