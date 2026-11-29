@@ -8,6 +8,7 @@ use patina_core::guard::allowlist_for;
 use patina_core::images::{ImageCache, evict_images};
 use patina_core::library::Library;
 use patina_core::model::PlayRequest;
+use patina_core::progress;
 use patina_core::providers::{embed_url, provider};
 use patina_core::settings::{self, TokenStore};
 use patina_core::tmdb::TmdbClient;
@@ -19,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager};
 async fn player_open(
     app: AppHandle,
     state: tauri::State<'_, commands::AppState>,
+    session: tauri::State<'_, player::Session>,
     req: PlayRequest,
     inset: Inset,
 ) -> Result<String, AppError> {
@@ -34,7 +36,9 @@ async fn player_open(
     let p = provider(&key)
         .ok_or_else(|| AppError::InvalidRequest(format!("unknown provider {key}")))?;
     let url = embed_url(p, &req)?;
+    session.clear();
     player::open(&app, url.clone(), allowlist_for(p), inset)?;
+    session.start(req.media, req.tmdb_id);
     Ok(url)
 }
 
@@ -44,8 +48,13 @@ async fn player_bounds(app: AppHandle, inset: Inset) -> Result<(), AppError> {
 }
 
 #[tauri::command]
-async fn player_close(app: AppHandle) {
+async fn player_close(
+    app: AppHandle,
+    session: tauri::State<'_, player::Session>,
+) -> Result<(), AppError> {
+    session.clear();
     player::close(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -53,6 +62,8 @@ fn player_event(
     app: AppHandle,
     webview: tauri::Webview,
     throttle: tauri::State<'_, player::Throttle>,
+    session: tauri::State<'_, player::Session>,
+    state: tauri::State<'_, commands::AppState>,
     payload: serde_json::Value,
 ) {
     if webview.label() != player::PLAYER_LABEL {
@@ -77,7 +88,35 @@ fn player_event(
         return;
     }
     tracing::debug!(payload = %text.chars().take(300).collect::<String>(), "player event");
-    let _ = app.emit_to(player::MAIN_LABEL, "player:event", payload);
+    let Some(p) = progress::parse_player_event(&payload["data"]) else {
+        return;
+    };
+    let Some(step) = session.on_progress(&p, now) else {
+        return;
+    };
+    let pct = progress::pct(&p);
+    let _ = app.emit_to(
+        player::MAIN_LABEL,
+        "player:progress",
+        serde_json::json!({
+            "pct": pct,
+            "current": p.current,
+            "duration": p.duration,
+            "event": p.event,
+        }),
+    );
+    if step.ended {
+        tracing::info!(media = ?step.media, id = step.id, "player ended");
+        let _ = app.emit_to(player::MAIN_LABEL, "player:ended", ());
+    }
+    if step.persist {
+        let lib = state.library.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = lib.continue_progress(step.media, step.id, pct) {
+                tracing::warn!(error = %e, "saving progress failed");
+            }
+        });
+    }
 }
 
 /// Reuses yesterday's compiled filter at once, then refreshes the lists and
@@ -219,6 +258,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(player::Throttle::default())
+        .manage(player::Session::default())
         .plugin(tauri_plugin_opener::init())
         .register_asynchronous_uri_scheme_protocol(commands::IMAGE_SCHEME, commands::image_protocol)
         .setup(|app| {

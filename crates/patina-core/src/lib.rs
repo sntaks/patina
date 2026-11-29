@@ -6,6 +6,7 @@ pub mod guard;
 pub mod images;
 pub mod library;
 pub mod model;
+pub mod progress;
 pub mod providers;
 pub mod settings;
 pub mod tmdb;
