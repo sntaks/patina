@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { railNav } from "$lib/focus";
   import Icon from "./Icon.svelte";
 
   let {
@@ -52,7 +53,7 @@
   {#if !atEnd}
     <button class="arrow right" aria-label="Scroll right" onclick={() => page(1)}><Icon name="back" /></button>
   {/if}
-  <div class="row" bind:this={row} onscroll={measure}>
+  <div class="row" bind:this={row} onscroll={measure} use:railNav>
     {@render children()}
   </div>
 </section>

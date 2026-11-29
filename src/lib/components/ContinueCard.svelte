@@ -23,7 +23,7 @@
 </script>
 
 <div class="card" role="group">
-  <button class="open" onclick={() => openDetails(entry.media, entry.tmdb_id)}>
+  <button class="open" data-nav onclick={() => openDetails(entry.media, entry.tmdb_id)}>
     {#if entry.backdrop}
       <img src={img("w780", entry.backdrop)} alt="" loading="lazy" decoding="async" />
     {/if}
@@ -78,6 +78,9 @@
     cursor: pointer;
     overflow: hidden;
     text-align: left;
+  }
+  .open:focus-visible {
+    outline-offset: -3px;
   }
   .open img {
     display: block;
