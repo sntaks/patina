@@ -1,0 +1,33 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "player",
+  "description": "Child player webview: may only report player events",
+  "webviews": [
+    "player"
+  ],
+  "remote": {
+    "urls": [
+      "https://vidcore.io/*",
+      "https://*.vidcore.io/*",
+      "https://vidrock.net/*",
+      "https://*.vidrock.net/*",
+      "https://vixsrc.to/*",
+      "https://*.vixsrc.to/*",
+      "https://vidfast.pro/*",
+      "https://*.vidfast.pro/*",
+      "https://vidfast.vc/*",
+      "https://*.vidfast.vc/*",
+      "https://vidsrc.mov/*",
+      "https://*.vidsrc.mov/*",
+      "https://vidsrc.sh/*",
+      "https://*.vidsrc.sh/*",
+      "https://vsembed.ru/*",
+      "https://*.vsembed.ru/*",
+      "https://vidking.net/*",
+      "https://*.vidking.net/*"
+    ]
+  },
+  "permissions": [
+    "allow-player-event"
+  ]
+}

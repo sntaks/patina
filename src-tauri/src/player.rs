@@ -1,0 +1,415 @@
+//! The guarded player: a child webview over the main window that loads a
+//! provider's embed URL. `on_navigation` gates navigations of its frames
+//! (see `patina_core::guard`); `on_new_window` denies every popup.
+
+use patina_core::error::AppError;
+use patina_core::guard::navigation_allowed;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, WebviewUrl, Window};
+
+pub const PLAYER_LABEL: &str = "player";
+pub const MAIN_LABEL: &str = "main";
+
+/// Runs in every frame. Sub-frames forward Esc and pointer activity to the top
+/// frame; the top frame forwards those plus provider postMessage payloads to Rust.
+const INIT_SCRIPT: &str = r#"
+(() => {
+  const isTop = window.top === window;
+  const toTop = (kind) => { try { window.top.postMessage({ __patina: kind }, '*'); } catch (_) {} };
+  // Popup blocker: ad overlays keep swallowing clicks until window.open
+  // "succeeds", so hand them an inert window instead of null.
+  const fakeWindow = () => {
+    const w = { closed: false, opener: null, location: { href: 'about:blank', replace() {}, assign() {} },
+      document: { write() {}, close() {} }, focus() {}, blur() {}, postMessage() {} };
+    w.close = () => { w.closed = true; };
+    return w;
+  };
+  try {
+    let lastPopup = 0;
+    Object.defineProperty(window, 'open', { value: () => {
+      const now = Date.now();
+      if (now - lastPopup > 1000) { lastPopup = now; toTop('popup'); }
+      return fakeWindow();
+    }, writable: false, configurable: false });
+  } catch (_) {}
+  let lastMove = 0;
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') toTop('esc'); }, true);
+  window.addEventListener('pointermove', () => {
+    const now = Date.now();
+    if (now - lastMove > 1000) { lastMove = now; toTop('active'); }
+  }, true);
+  const fsChange = () => toTop((document.fullscreenElement || document.webkitFullscreenElement) ? 'fs-enter' : 'fs-exit');
+  document.addEventListener('fullscreenchange', fsChange, true);
+  document.addEventListener('webkitfullscreenchange', fsChange, true);
+  if (!isTop) return;
+  const send = (payload) => {
+    const ipc = window.__TAURI_INTERNALS__;
+    if (ipc) ipc.invoke('player_event', { payload }).catch(() => {});
+  };
+  const CONTROLS = ['esc', 'active', 'fs-enter', 'fs-exit', 'popup'];
+  const lastByType = new Map();
+  const MAX_TYPES = 64;
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (d && typeof d === 'object' && typeof d.__patina === 'string') {
+      if (CONTROLS.includes(d.__patina)) send({ patina: d.__patina });
+      return;
+    }
+    let data = d;
+    if (typeof d === 'string') { try { data = JSON.parse(d); } catch (_) { data = { raw: d.slice(0, 500) }; } }
+    // Play/pause state changes always pass; everything else is 1/s per type.
+    const type = (data && data.type) || 'other';
+    const ev = data && data.data && data.data.event;
+    if (!(type === 'PLAYER_EVENT' && ev && ev !== 'timeupdate')) {
+      const key = String(type).slice(0, 40) + ':' + String(ev || '').slice(0, 40);
+      if (!lastByType.has(key) && lastByType.size >= MAX_TYPES) lastByType.clear();
+      const now = Date.now();
+      if (now - (lastByType.get(key) || 0) < 1000) return;
+      lastByType.set(key, now);
+    }
+    try { send({ origin: e.origin, data: JSON.parse(JSON.stringify(data)) }); } catch (_) {}
+  });
+})();
+"#;
+
+/// Where the player sits, in the main page's CSS pixels. The page's CSS pixel
+/// can differ from the window's logical pixel (desktop text scaling), so Rust
+/// converts using `css_width` and sizes the player from the real window.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Inset {
+    pub top: f64,
+    pub css_width: f64,
+}
+
+/// Player top offset in logical pixels, kept so window resizes can re-fit it.
+static TOP_LOGICAL: Mutex<f64> = Mutex::new(0.0);
+
+fn storage(e: impl std::fmt::Display) -> AppError {
+    AppError::Storage(format!("player: {e}"))
+}
+
+/// Logical size of the main page area (excludes any client-side title bar).
+fn page_size<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Result<(f64, f64), AppError> {
+    let scale = window.scale_factor().map_err(storage)?;
+    let size = match app.get_webview(MAIN_LABEL) {
+        Some(main) => main.size().map_err(storage)?,
+        None => window.inner_size().map_err(storage)?,
+    }
+    .to_logical::<f64>(scale);
+    Ok((size.width, size.height))
+}
+
+/// Logical (x, y, w, h) filling the page below `top` logical pixels, or the
+/// whole page while the player is fullscreen.
+fn frame<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &Window<R>,
+    top: f64,
+) -> Result<(f64, f64, f64, f64), AppError> {
+    let (w, h) = page_size(app, window)?;
+    let top = if window.is_fullscreen().unwrap_or(false) {
+        0.0
+    } else {
+        top
+    };
+    Ok((0.0, top, w, (h - top).max(0.0)))
+}
+
+fn top_logical<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &Window<R>,
+    inset: Inset,
+) -> Result<f64, AppError> {
+    let width = page_size(app, window)?.0;
+    let ratio = if inset.css_width > 0.0 {
+        width / inset.css_width
+    } else {
+        1.0
+    };
+    Ok(inset.top * ratio)
+}
+
+/// Opens (replacing any existing) player webview. Must not be called from the
+/// main thread: `add_child` blocks waiting on it.
+pub fn open<R: Runtime>(
+    app: &AppHandle<R>,
+    url: String,
+    allow: Vec<String>,
+    inset: Inset,
+) -> Result<(), AppError> {
+    close(app);
+    let parsed = url::Url::parse(&url).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let window = app
+        .get_window(MAIN_LABEL)
+        .ok_or_else(|| storage("main window missing"))?;
+    let top = top_logical(app, &window, inset)?;
+    *TOP_LOGICAL.lock().unwrap_or_else(|e| e.into_inner()) = top;
+    let (x, y, w, h) = frame(app, &window, top)?;
+
+    let nav_allow = allow.clone();
+    let builder = WebviewBuilder::new(PLAYER_LABEL, WebviewUrl::External(parsed))
+        .initialization_script_for_all_frames(INIT_SCRIPT)
+        .on_navigation(move |u| {
+            let ok = navigation_allowed(u, &nav_allow);
+            tracing::info!(
+                scheme = u.scheme(),
+                host = u.host_str().unwrap_or("-"),
+                allowed = ok,
+                "player navigation"
+            );
+            ok
+        })
+        .on_new_window(|u, _| {
+            tracing::debug!(host = u.host_str().unwrap_or("-"), "player popup blocked");
+            NewWindowResponse::Deny
+        });
+
+    window
+        .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
+        .map_err(storage)?;
+    tracing::info!(allow = ?allow, ?inset, top, w, h, "player opened");
+    Ok(())
+}
+
+/// Re-fits the player to the window (call on window resize or inset change).
+pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), AppError> {
+    let (Some(wv), Some(window)) = (app.get_webview(PLAYER_LABEL), app.get_window(MAIN_LABEL))
+    else {
+        return Ok(());
+    };
+    let top = match inset {
+        Some(i) => {
+            let t = top_logical(app, &window, i)?;
+            *TOP_LOGICAL.lock().unwrap_or_else(|e| e.into_inner()) = t;
+            t
+        }
+        None => *TOP_LOGICAL.lock().unwrap_or_else(|e| e.into_inner()),
+    };
+    let (x, y, w, h) = frame(app, &window, top)?;
+    wv.set_bounds(tauri::Rect {
+        position: LogicalPosition::new(x, y).into(),
+        size: LogicalSize::new(w, h).into(),
+    })
+    .map_err(storage)
+}
+
+/// Destroys the player webview so its memory is released, and leaves any
+/// fullscreen the player put the window into.
+pub fn close<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(wv) = app.get_webview(PLAYER_LABEL)
+        && let Err(e) = wv.close()
+    {
+        tracing::warn!(error = %e, "player close failed");
+    }
+    if let Some(window) = app.get_window(MAIN_LABEL)
+        && window.is_fullscreen().unwrap_or(false)
+    {
+        let _ = window.set_fullscreen(false);
+    }
+}
+
+const EXIT_FULLSCREEN_JS: &str = "try{if(document.fullscreenElement)document.exitFullscreen();if(document.webkitFullscreenElement)document.webkitExitFullscreen();}catch(_){}";
+
+/// Control messages the init script may send. Anything else is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Esc,
+    Active,
+    FsEnter,
+    FsExit,
+    Popup,
+}
+
+impl Control {
+    pub fn parse(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "esc" => Self::Esc,
+            "active" => Self::Active,
+            "fs-enter" => Self::FsEnter,
+            "fs-exit" => Self::FsExit,
+            "popup" => Self::Popup,
+            _ => return None,
+        })
+    }
+
+    fn min_interval(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Esc => 200,
+            Self::FsEnter | Self::FsExit => 300,
+            Self::Active | Self::Popup => 900,
+        })
+    }
+}
+
+/// Largest provider payload accepted, serialised (bytes).
+pub const MAX_PROVIDER_PAYLOAD: usize = 4096;
+/// Minimum gap between accepted provider payloads, per bucket.
+const PROVIDER_INTERVAL: Duration = Duration::from_millis(200);
+/// Play/pause/seek state changes get their own, shorter bucket so progress
+/// ticks can't crowd them out.
+const STATE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Throttle bucket for a provider payload: state changes vs everything else.
+pub fn provider_bucket(payload: &serde_json::Value) -> &'static str {
+    let data = &payload["data"];
+    match (data["type"].as_str(), data["data"]["event"].as_str()) {
+        (Some("PLAYER_EVENT"), Some(ev)) if ev != "timeupdate" => "state",
+        _ => "provider",
+    }
+}
+
+/// Rust-side rate limit. The page's own throttle is not a trust boundary:
+/// the provider document can call `player_event` directly.
+#[derive(Default)]
+pub struct Throttle {
+    last: Mutex<HashMap<&'static str, Instant>>,
+}
+
+impl Throttle {
+    fn allow_key(&self, key: &'static str, gap: Duration, now: Instant) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        match last.get(key) {
+            Some(t) if now.duration_since(*t) < gap => false,
+            _ => {
+                last.insert(key, now);
+                true
+            }
+        }
+    }
+
+    pub fn allow_control(&self, c: Control, now: Instant) -> bool {
+        let key = match c {
+            Control::Esc => "esc",
+            Control::Active => "active",
+            Control::FsEnter => "fs-enter",
+            Control::FsExit => "fs-exit",
+            Control::Popup => "popup",
+        };
+        self.allow_key(key, c.min_interval(), now)
+    }
+
+    pub fn allow_provider(&self, bucket: &'static str, payload_len: usize, now: Instant) -> bool {
+        let gap = if bucket == "state" {
+            STATE_INTERVAL
+        } else {
+            PROVIDER_INTERVAL
+        };
+        payload_len <= MAX_PROVIDER_PAYLOAD && self.allow_key(bucket, gap, now)
+    }
+}
+
+/// Applies a control message. Returns true when it should also reach the UI
+/// (Esc outside fullscreen, and activity pings).
+pub fn control<R: Runtime>(app: &AppHandle<R>, c: Control) -> bool {
+    let Some(window) = app.get_window(MAIN_LABEL) else {
+        return false;
+    };
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    match c {
+        Control::Esc if fullscreen => {
+            set_fullscreen(app, &window, false);
+            false
+        }
+        Control::Esc | Control::Active => true,
+        Control::FsEnter => {
+            if !fullscreen {
+                set_fullscreen(app, &window, true);
+            }
+            false
+        }
+        Control::FsExit => {
+            if fullscreen {
+                set_fullscreen(app, &window, false);
+            }
+            false
+        }
+        Control::Popup => {
+            tracing::debug!("player window.open neutralised");
+            false
+        }
+    }
+}
+
+fn set_fullscreen<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, on: bool) {
+    if !on && let Some(wv) = app.get_webview(PLAYER_LABEL) {
+        let _ = wv.eval(EXIT_FULLSCREEN_JS);
+    }
+    if let Err(e) = window.set_fullscreen(on) {
+        tracing::warn!(error = %e, "set_fullscreen failed");
+    }
+    tracing::info!(on, "player fullscreen");
+    if let Err(e) = fit(app, None) {
+        tracing::warn!(error = %e, "player fit failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_kinds_whitelisted() {
+        assert_eq!(Control::parse("esc"), Some(Control::Esc));
+        assert_eq!(Control::parse("fs-enter"), Some(Control::FsEnter));
+        assert_eq!(Control::parse("ESC"), None);
+        assert_eq!(Control::parse(&"x".repeat(10_000)), None);
+    }
+
+    #[test]
+    fn throttle_limits_per_kind() {
+        let t = Throttle::default();
+        let now = Instant::now();
+        assert!(t.allow_control(Control::FsEnter, now));
+        assert!(!t.allow_control(Control::FsEnter, now + Duration::from_millis(100)));
+        assert!(t.allow_control(Control::Esc, now + Duration::from_millis(100)));
+        assert!(t.allow_control(Control::FsEnter, now + Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn oversized_provider_payload_dropped() {
+        let t = Throttle::default();
+        let now = Instant::now();
+        assert!(!t.allow_provider("provider", MAX_PROVIDER_PAYLOAD + 1, now));
+        assert!(t.allow_provider("provider", 100, now));
+        assert!(!t.allow_provider("provider", 100, now + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn state_events_not_crowded_out_by_progress() {
+        let t = Throttle::default();
+        let now = Instant::now();
+        let tick =
+            serde_json::json!({"data": {"type": "PLAYER_EVENT", "data": {"event": "timeupdate"}}});
+        let pause =
+            serde_json::json!({"data": {"type": "PLAYER_EVENT", "data": {"event": "pause"}}});
+        assert!(t.allow_provider(provider_bucket(&tick), 100, now));
+        assert!(t.allow_provider(
+            provider_bucket(&pause),
+            100,
+            now + Duration::from_millis(10)
+        ));
+    }
+
+    #[test]
+    fn player_capability_covers_every_allowlisted_host() {
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/player.json")).unwrap();
+        let urls: Vec<&str> = cap["remote"]["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|u| u.as_str())
+            .collect();
+        for p in patina_core::providers::providers() {
+            for host in patina_core::guard::allowlist_for(p) {
+                for want in [format!("https://{host}/*"), format!("https://*.{host}/*")] {
+                    assert!(urls.contains(&want.as_str()), "player.json missing {want}");
+                }
+            }
+        }
+    }
+}
