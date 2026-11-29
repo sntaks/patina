@@ -86,39 +86,48 @@ pub trait TokenStore: Send + Sync {
 #[derive(Debug)]
 pub struct KeyringStore;
 
-impl KeyringStore {
-    fn entry() -> Result<keyring::Entry, keyring::Error> {
-        keyring::Entry::new(SERVICE, USER)
-    }
-
-    fn available() -> bool {
-        matches!(
-            Self::entry().and_then(|e| e.get_password()),
-            Ok(_) | Err(keyring::Error::NoEntry)
-        )
-    }
+/// Runs a keyring call on its own thread: the secret-service backend starts a
+/// tokio runtime internally, which panics when called from inside another one.
+fn on_thread<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, keyring::Error> + Send + 'static,
+) -> Result<T, AppError> {
+    std::thread::spawn(f)
+        .join()
+        .map_err(|_| AppError::Storage("keyring: backend panicked".to_string()))?
+        .map_err(|e| AppError::Storage(format!("keyring: {e}")))
 }
 
-fn keyring_err(e: keyring::Error) -> AppError {
-    AppError::Storage(format!("keyring: {e}"))
+fn entry() -> Result<keyring::Entry, keyring::Error> {
+    keyring::Entry::new(SERVICE, USER)
+}
+
+impl KeyringStore {
+    fn available() -> bool {
+        let probe = std::thread::spawn(|| {
+            matches!(
+                entry().and_then(|e| e.get_password()),
+                Ok(_) | Err(keyring::Error::NoEntry)
+            )
+        });
+        probe.join().unwrap_or(false)
+    }
 }
 
 impl TokenStore for KeyringStore {
     fn get(&self) -> Option<Token> {
-        Self::entry().ok()?.get_password().ok().map(Token::new)
+        on_thread(|| entry()?.get_password()).ok().map(Token::new)
     }
 
     fn set(&self, t: &str) -> Result<(), AppError> {
-        Self::entry()
-            .and_then(|e| e.set_password(t))
-            .map_err(keyring_err)
+        let t = t.to_owned();
+        on_thread(move || entry()?.set_password(&t))
     }
 
     fn clear(&self) -> Result<(), AppError> {
-        match Self::entry().and_then(|e| e.delete_credential()) {
+        on_thread(|| match entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(keyring_err(e)),
-        }
+            Err(e) => Err(e),
+        })
     }
 }
 
@@ -211,5 +220,17 @@ mod tests {
         let t = Token::new("supersecret".into());
         assert!(!format!("{t:?}").contains("supersecret"));
         assert!(format!("{t:?}").contains("***"));
+    }
+}
+
+#[cfg(test)]
+mod tokio_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn token_store_does_not_panic_inside_tokio_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = token_store(dir.path());
+        let _ = store.get();
     }
 }
