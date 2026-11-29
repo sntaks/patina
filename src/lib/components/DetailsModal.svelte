@@ -40,7 +40,9 @@
 
   // True when the title param appeared through in-app navigation, so history.back() returns to the page that opened it.
   let openedInApp = false;
-  let tracking = false;
+  // Mounted late (after the token check), so the initial "enter" navigation is missed: a title already present now is a direct load.
+  // svelte-ignore state_referenced_locally
+  let tracking = ref !== null;
   let closing = false;
   let opener: HTMLElement | null = null;
 
