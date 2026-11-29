@@ -232,7 +232,7 @@ players' own memory use is outside our control.
 
 How:
 - Release profile: `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`,
-  `opt-level = 3`. Rust dependencies are trimmed to what's needed
+  `opt-level = "s"` (changed from 3 in Task 15: 3 gave an 18.5 MB binary, "s" gives about 12 MB). Rust dependencies are trimmed to what's needed
   (`default-features = false` where possible, rustls rather than OpenSSL).
 - Tokio runs with 2 worker threads. Outbound HTTP is capped at 8 concurrent requests.
   There's no background refresh loop: data refreshes only when a screen asks for it.

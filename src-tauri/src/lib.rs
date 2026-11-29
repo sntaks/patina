@@ -275,6 +275,8 @@ pub fn run() {
             let state = build_state(app.handle())?;
             app.manage(state);
             start_adblock(app.handle());
+            #[cfg(target_os = "linux")]
+            set_cache_model(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -322,4 +324,26 @@ pub fn run() {
                 patina_core::adblock::clear_marker(&dir.join("adblock"));
             }
         });
+}
+
+/// Browsing needs no back/forward page cache; the document-viewer model trims WebKit's memory.
+/// The player child webview shares this default context.
+#[cfg(target_os = "linux")]
+fn set_cache_model(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    use webkit2gtk::{WebContextExt, WebViewExt};
+
+    let Some(main) = app.get_webview_window("main") else {
+        tracing::warn!("webkit cache model: main webview missing");
+        return;
+    };
+    let result = main.with_webview(|pv| {
+        if let Some(ctx) = pv.inner().context() {
+            ctx.set_cache_model(webkit2gtk::CacheModel::DocumentViewer);
+            tracing::info!("webkit cache model: document viewer");
+        }
+    });
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "webkit cache model failed");
+    }
 }
