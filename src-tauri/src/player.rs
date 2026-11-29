@@ -192,7 +192,12 @@ pub fn open<R: Runtime>(
     let webview = window
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(storage)?;
-    crate::content_filter::attach(&webview);
+    if std::env::var_os("PATINA_NO_ADBLOCK").is_none() {
+        crate::content_filter::attach(&webview);
+    } else {
+        tracing::warn!("diagnostics: ad filter disabled for this player (PATINA_NO_ADBLOCK)");
+    }
+    apply_diagnostics(&webview);
     if let Err(e) = webview.navigate(parsed) {
         close(app);
         return Err(storage(e));
@@ -617,3 +622,30 @@ mod tests {
         }
     }
 }
+
+/// Diagnostics switches (environment variables), Linux only:
+/// - `PATINA_NO_MSE=1`: disable Media Source Extensions so players fall back to native HLS.
+/// - `PATINA_PLAYER_CONSOLE=1`: write the player's JS console to stdout (shows media/JS errors).
+#[cfg(target_os = "linux")]
+fn apply_diagnostics<R: Runtime>(webview: &tauri::Webview<R>) {
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    let no_mse = std::env::var_os("PATINA_NO_MSE").is_some();
+    let console = std::env::var_os("PATINA_PLAYER_CONSOLE").is_some();
+    if !no_mse && !console {
+        return;
+    }
+    let _ = webview.with_webview(move |pv| {
+        if let Some(settings) = pv.inner().settings() {
+            if no_mse {
+                settings.set_enable_mediasource(false);
+            }
+            if console {
+                settings.set_enable_write_console_messages_to_stdout(true);
+            }
+        }
+    });
+    tracing::warn!(no_mse, console, "diagnostics: player webview settings changed");
+}
+
+#[cfg(not(target_os = "linux"))]
+fn apply_diagnostics<R: Runtime>(_webview: &tauri::Webview<R>) {}
