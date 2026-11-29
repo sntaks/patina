@@ -30,7 +30,9 @@ pub fn navigation_allowed(url: &Url, allow: &[String]) -> bool {
         "https" => url.host_str().is_some_and(|h| host_allowed(h, allow)),
         "about" | "data" => true,
         "blob" => match url.origin() {
-            url::Origin::Tuple(_, host, _) => host_allowed(&host.to_string(), allow),
+            url::Origin::Tuple(scheme, host, _) => {
+                scheme == "https" && host_allowed(&host.to_string(), allow)
+            }
             url::Origin::Opaque(_) => false,
         },
         _ => false,
@@ -79,6 +81,7 @@ mod tests {
         assert!(ok("about:blank"));
         assert!(ok("blob:https://vixsrc.to/3f2a-11"));
         assert!(!ok("blob:https://ads.example.com/3f2a"));
+        assert!(!ok("blob:http://vixsrc.to/3f2a"));
         assert!(ok("data:text/html,hi"));
         assert!(!ok("javascript:alert(1)"));
         assert!(!ok("https://ads.example.com/"));

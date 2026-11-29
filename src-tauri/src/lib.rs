@@ -46,12 +46,16 @@ fn player_event(
             return;
         };
         if throttle.allow_control(c, now) && player::control(&app, c) {
-            let _ = app.emit_to(player::MAIN_LABEL, "player:event", payload);
+            let _ = app.emit_to(
+                player::MAIN_LABEL,
+                "player:event",
+                serde_json::json!({ "patina": kind }),
+            );
         }
         return;
     }
     let text = payload.to_string();
-    if !throttle.allow_provider(text.len(), now) {
+    if !throttle.allow_provider(player::provider_bucket(&payload), text.len(), now) {
         return;
     }
     tracing::debug!(payload = %text.chars().take(300).collect::<String>(), "player event");

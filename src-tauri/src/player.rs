@@ -52,6 +52,7 @@ const INIT_SCRIPT: &str = r#"
   };
   const CONTROLS = ['esc', 'active', 'fs-enter', 'fs-exit', 'popup'];
   const lastByType = new Map();
+  const MAX_TYPES = 64;
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (d && typeof d === 'object' && typeof d.__patina === 'string') {
@@ -64,7 +65,8 @@ const INIT_SCRIPT: &str = r#"
     const type = (data && data.type) || 'other';
     const ev = data && data.data && data.data.event;
     if (!(type === 'PLAYER_EVENT' && ev && ev !== 'timeupdate')) {
-      const key = type + ':' + (ev || '');
+      const key = String(type).slice(0, 40) + ':' + String(ev || '').slice(0, 40);
+      if (!lastByType.has(key) && lastByType.size >= MAX_TYPES) lastByType.clear();
       const now = Date.now();
       if (now - (lastByType.get(key) || 0) < 1000) return;
       lastByType.set(key, now);
@@ -238,15 +240,27 @@ impl Control {
         Duration::from_millis(match self {
             Self::Esc => 200,
             Self::FsEnter | Self::FsExit => 300,
-            Self::Active | Self::Popup => 1000,
+            Self::Active | Self::Popup => 900,
         })
     }
 }
 
 /// Largest provider payload accepted, serialised (bytes).
 pub const MAX_PROVIDER_PAYLOAD: usize = 4096;
-/// Minimum gap between accepted provider payloads.
+/// Minimum gap between accepted provider payloads, per bucket.
 const PROVIDER_INTERVAL: Duration = Duration::from_millis(200);
+/// Play/pause/seek state changes get their own, shorter bucket so progress
+/// ticks can't crowd them out.
+const STATE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Throttle bucket for a provider payload: state changes vs everything else.
+pub fn provider_bucket(payload: &serde_json::Value) -> &'static str {
+    let data = &payload["data"];
+    match (data["type"].as_str(), data["data"]["event"].as_str()) {
+        (Some("PLAYER_EVENT"), Some(ev)) if ev != "timeupdate" => "state",
+        _ => "provider",
+    }
+}
 
 /// Rust-side rate limit. The page's own throttle is not a trust boundary:
 /// the provider document can call `player_event` directly.
@@ -278,8 +292,13 @@ impl Throttle {
         self.allow_key(key, c.min_interval(), now)
     }
 
-    pub fn allow_provider(&self, payload_len: usize, now: Instant) -> bool {
-        payload_len <= MAX_PROVIDER_PAYLOAD && self.allow_key("provider", PROVIDER_INTERVAL, now)
+    pub fn allow_provider(&self, bucket: &'static str, payload_len: usize, now: Instant) -> bool {
+        let gap = if bucket == "state" {
+            STATE_INTERVAL
+        } else {
+            PROVIDER_INTERVAL
+        };
+        payload_len <= MAX_PROVIDER_PAYLOAD && self.allow_key(bucket, gap, now)
     }
 }
 
@@ -354,9 +373,25 @@ mod tests {
     fn oversized_provider_payload_dropped() {
         let t = Throttle::default();
         let now = Instant::now();
-        assert!(!t.allow_provider(MAX_PROVIDER_PAYLOAD + 1, now));
-        assert!(t.allow_provider(100, now));
-        assert!(!t.allow_provider(100, now + Duration::from_millis(50)));
+        assert!(!t.allow_provider("provider", MAX_PROVIDER_PAYLOAD + 1, now));
+        assert!(t.allow_provider("provider", 100, now));
+        assert!(!t.allow_provider("provider", 100, now + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn state_events_not_crowded_out_by_progress() {
+        let t = Throttle::default();
+        let now = Instant::now();
+        let tick =
+            serde_json::json!({"data": {"type": "PLAYER_EVENT", "data": {"event": "timeupdate"}}});
+        let pause =
+            serde_json::json!({"data": {"type": "PLAYER_EVENT", "data": {"event": "pause"}}});
+        assert!(t.allow_provider(provider_bucket(&tick), 100, now));
+        assert!(t.allow_provider(
+            provider_bucket(&pause),
+            100,
+            now + Duration::from_millis(10)
+        ));
     }
 
     #[test]
