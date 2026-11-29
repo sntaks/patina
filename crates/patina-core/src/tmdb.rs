@@ -193,24 +193,32 @@ pub struct TmdbClient {
 }
 
 impl TmdbClient {
-    pub fn new(cache: Cache, on_refresh: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
-        Self {
+    pub fn new(
+        cache: Cache,
+        on_refresh: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Result<Self, AppError> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| AppError::Network(e.without_url().to_string()))?;
+        Ok(Self {
             inner: Arc::new(Inner {
-                http: reqwest::Client::new(),
+                http,
                 token: RwLock::new(None),
                 permits: Semaphore::new(MAX_CONCURRENT),
             }),
             cache,
             on_refresh,
-        }
+        })
     }
 
     pub fn set_token(&self, token: Option<Token>) {
         *self.inner.token.write().unwrap_or_else(|e| e.into_inner()) = token;
     }
 
-    fn token(&self) -> Result<Token, AppError> {
-        self.inner
+    fn current_token(inner: &Inner) -> Result<Token, AppError> {
+        inner
             .token
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -219,7 +227,6 @@ impl TmdbClient {
     }
 
     async fn get_json(&self, path: &str, query: Query, ttl: Duration) -> Result<Value, AppError> {
-        let token = self.token()?;
         let key = cache_key(path, &query);
         let inner = self.inner.clone();
         let path = path.to_owned();
@@ -228,7 +235,10 @@ impl TmdbClient {
             .get_or_fetch(
                 &key,
                 ttl,
-                move || async move { send(&inner, &token, &path, &query).await },
+                move || async move {
+                    let token = Self::current_token(&inner)?;
+                    send(&inner, &token, &path, &query).await
+                },
                 move |k| on_refresh(k),
             )
             .await
@@ -311,7 +321,7 @@ impl TmdbClient {
         )]);
         let v = self.get_json(&path, query, TTL_DAY).await?;
         map::details_from(&v, kind)
-            .ok_or_else(|| AppError::Network("unexpected TMDB details response".into()))
+            .ok_or_else(|| AppError::InvalidRequest("unexpected TMDB details response".into()))
     }
 
     pub async fn season(&self, tv_id: u64, season: u32) -> Result<Season, AppError> {
@@ -372,7 +382,7 @@ mod tests {
     use MediaKind::{Movie, Tv};
 
     fn client() -> TmdbClient {
-        TmdbClient::new(Cache::open_in_memory().unwrap(), Arc::new(|_| {}))
+        TmdbClient::new(Cache::open_in_memory().unwrap(), Arc::new(|_| {})).unwrap()
     }
 
     #[tokio::test]
@@ -380,6 +390,30 @@ mod tests {
         let c = client();
         assert!(c.search("   ").await.unwrap().is_empty());
         assert!(matches!(c.search("matrix").await, Err(AppError::NoToken)));
+    }
+
+    #[tokio::test]
+    async fn warm_cache_served_without_token() {
+        let c = client();
+        let key = RailKey::Popular(Movie);
+        let (path, extra) = key.request().unwrap();
+        let ck = cache_key(&path, &with_language(extra));
+        let body = r#"{"results":[{"id":1,"title":"A","release_date":"2020-01-01"}]}"#;
+        c.cache
+            .get_or_fetch(
+                &ck,
+                key.ttl(),
+                || async { Ok(serde_json::from_str(body).unwrap()) },
+                |_| {},
+            )
+            .await
+            .unwrap();
+        let rail = c.rail(&key).await.unwrap();
+        assert_eq!(rail.items.len(), 1);
+        assert!(matches!(
+            c.rail(&RailKey::TopRated(Movie)).await,
+            Err(AppError::NoToken)
+        ));
     }
 
     #[tokio::test]
