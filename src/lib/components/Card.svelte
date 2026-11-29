@@ -71,14 +71,13 @@
     class="card"
     class:on={active}
     role="group"
-    aria-label={card.title}
     onpointerenter={enter}
     onpointerleave={leave}
     onfocusin={focused}
   >
-    <button class="open" onclick={() => openDetails(card.media, card.id)} aria-label={card.title}>
+    <button class="open" onclick={() => openDetails(card.media, card.id)}>
       {#if card.poster}
-        <img src={img("w342", card.poster)} alt="" loading="lazy" decoding="async" />
+        <img src={img("w342", card.poster)} alt={card.title} loading="lazy" decoding="async" />
       {:else}
         <span class="noart">{card.title}</span>
       {/if}
@@ -90,7 +89,7 @@
         </button>
         <button
           class="round"
-          aria-label={inList ? "Remove from My List" : "Add to My List"}
+          aria-label="My List"
           aria-pressed={inList === true}
           onclick={toggleList}
         >
@@ -125,6 +124,10 @@
     line-height: 0.78;
     color: var(--bg);
     -webkit-text-stroke: 3px var(--bronze);
+    /* Fixed box so the loading skeleton can match the real width. */
+    width: 168px;
+    text-align: right;
+    flex: none;
     margin-right: -26px;
     letter-spacing: -0.06em;
     user-select: none;

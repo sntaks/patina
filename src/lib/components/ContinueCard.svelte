@@ -22,8 +22,8 @@
   }
 </script>
 
-<div class="card" role="group" aria-label={entry.title}>
-  <button class="open" onclick={() => openDetails(entry.media, entry.tmdb_id)} aria-label={entry.title}>
+<div class="card" role="group">
+  <button class="open" onclick={() => openDetails(entry.media, entry.tmdb_id)}>
     {#if entry.backdrop}
       <img src={img("w780", entry.backdrop)} alt="" loading="lazy" decoding="async" />
     {/if}
@@ -39,7 +39,7 @@
   >
     <Icon name="play" />
   </button>
-  <button class="icon-btn remove" aria-label="Remove from Continue Watching" onclick={remove}>
+  <button class="icon-btn remove" aria-label="Remove {entry.title} from Continue Watching" onclick={remove}>
     <Icon name="close" />
   </button>
   <div class="progress" aria-hidden="true">

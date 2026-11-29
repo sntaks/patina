@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     continueList,
     getGenres,
     getHero,
     getLayout,
     getRail,
+    isAppError,
     onCacheUpdated,
     type Card as CardData,
     type ContinueEntry,
@@ -36,26 +37,10 @@
    * genre rail on its `with_genres` param too.
    */
   function matches(key: RailKey, cacheKey: string): boolean {
-    if (cacheKey === railCacheKey(key)) return true;
     const path = tmdbPath(key);
     if (!path || !cacheKey.startsWith(`tmdb:${path}?`)) return false;
     // Params are sorted, so `with_genres` is the last one of a discover request.
     return key.kind !== "genre" || cacheKey.endsWith(`with_genres=${key.args[1]}`);
-  }
-
-  function railCacheKey(key: RailKey): string {
-    switch (key.kind) {
-      case "continue_watching":
-      case "now_playing":
-      case "on_the_air":
-        return `rail:${key.kind}`;
-      case "genre":
-        return `rail:genre:${key.args[0]}:${key.args[1]}`;
-      case "recommendations":
-        return `rail:recs:${key.args[0]}:${key.args[1]}`;
-      default:
-        return `rail:${key.kind}:${key.args}`;
-    }
   }
 
   function tmdbPath(key: RailKey): string | null {
@@ -96,9 +81,11 @@
 
   let run = 0;
   let toasted = false;
+  let firstError = $state<unknown>(null);
 
   function fail(e: unknown) {
     if (toasted) return;
+    firstError = e;
     toasted = true;
     toastError(e);
   }
@@ -108,9 +95,24 @@
     layoutFailed || (layoutLoaded && railKeys.length > 0 && railKeys.every((k) => rails[id(k)] === ERROR)),
   );
 
+  const noToken = $derived(isAppError(firstError) && firstError.kind === "no_token");
+  const hasContinueKey = $derived(keys.some((k) => k.kind === "continue_watching"));
+  const nothingToShow = $derived(
+    layoutLoaded &&
+      !everythingFailed &&
+      !heroPending &&
+      !(hero && hero.length > 0) &&
+      railKeys.every((k) => {
+        const r = rails[id(k)];
+        return r !== undefined && (r === ERROR || r.items.length === 0);
+      }) &&
+      (!hasContinueKey || (continues !== null && continues.length === 0)),
+  );
+
   function load() {
     const mine = ++run;
     toasted = false;
+    firstError = null;
     keys = [];
     layoutLoaded = false;
     layoutFailed = false;
@@ -181,13 +183,24 @@
     }
   }
 
+  // Reload when the route's page or media changes.
+  $effect(() => {
+    void page;
+    const m = media;
+    untrack(() => {
+      load();
+      genres = [];
+      genreId = null;
+      grid = null;
+      if (m) {
+        getGenres(m)
+          .then((g) => media === m && (genres = g))
+          .catch(() => {});
+      }
+    });
+  });
+
   onMount(() => {
-    load();
-    if (media) {
-      getGenres(media)
-        .then((g) => (genres = g))
-        .catch(() => {});
-    }
     let off: (() => void) | undefined;
     let gone = false;
     onCacheUpdated(refetch)
@@ -201,10 +214,18 @@
   });
 </script>
 
-{#if everythingFailed}
+{#if everythingFailed || nothingToShow}
   <main class="empty">
-    <p>Couldn't load titles. Check your connection, then try again.</p>
-    <button class="btn btn-play" onclick={load}>Retry</button>
+    {#if noToken}
+      <p>Add your TMDB token in <a class="link" href="/settings">Settings</a>.</p>
+    {:else}
+      <p>
+        {everythingFailed
+          ? "Couldn't load titles. Check your connection, then try again."
+          : "Nothing to show right now."}
+      </p>
+      <button class="btn btn-play" onclick={load}>Retry</button>
+    {/if}
   </main>
 {:else}
   {#if hero && hero.length > 0}
@@ -242,7 +263,11 @@
     {:else}
       {#each keys as key (id(key))}
         {#if key.kind === "continue_watching"}
-          {#if continues && continues.length > 0}
+          {#if continues === null}
+            <Rail title="Continue Watching" count={0}>
+              {#each { length: 4 } as _, i (i)}<div class="skel wide"></div>{/each}
+            </Rail>
+          {:else if continues.length > 0}
             <Rail title="Continue Watching" count={continues.length}>
               {#each continues as entry (entry.media + entry.tmdb_id)}
                 <ContinueCard
@@ -351,9 +376,19 @@
     width: 168px;
     aspect-ratio: 2 / 3;
   }
+  .skel.wide {
+    width: 300px;
+    aspect-ratio: 16 / 9;
+  }
+  /* Real ranked item: 168px numeral box, -26px overlap, 146px poster. */
   .skel.ranked {
-    width: 232px;
-    aspect-ratio: 232 / 219;
+    width: 146px;
+    margin-left: 142px;
+    aspect-ratio: 2 / 3;
+  }
+  .link {
+    color: var(--accent-hi);
+    text-decoration: underline;
   }
   .grid .skel.poster {
     width: 100%;

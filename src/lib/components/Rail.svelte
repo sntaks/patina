@@ -61,8 +61,10 @@
   .rail {
     position: relative;
     content-visibility: auto;
-    contain-intrinsic-size: auto 480px;
-    margin-bottom: var(--s5);
+    /* Heading, 252px poster row and hover-panel room. */
+    contain-intrinsic-size: auto 414px;
+    /* Pulls the next rail up into the panel room below the row, keeping the rhythm. */
+    margin-bottom: -64px;
   }
   .rail:hover,
   .rail:focus-within {
@@ -82,12 +84,11 @@
     border-radius: var(--r-sm);
     background: var(--raise);
   }
-  /* Bottom padding leaves room for the hover panel inside the section's paint box. */
+  /* content-visibility clips to the section box, so the hover panel (about 90px plus scale growth) needs real padding. */
   .row {
     display: flex;
     gap: 10px;
-    padding: var(--s3) var(--gutter) 96px;
-    margin-bottom: -64px;
+    padding: var(--s3) var(--gutter) 116px;
     overflow-x: auto;
     scroll-snap-type: x mandatory;
     scroll-padding-inline: var(--gutter);

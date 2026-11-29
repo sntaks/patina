@@ -102,6 +102,7 @@
     position: absolute;
     inset: 0;
     opacity: 0;
+    /* 600ms: ambient image crossfade, not interaction feedback, so it sits outside the 150-250ms motion tokens. */
     transition: opacity 600ms var(--ease);
     pointer-events: none;
   }
