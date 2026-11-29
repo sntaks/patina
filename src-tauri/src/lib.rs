@@ -1,3 +1,4 @@
+mod content_filter;
 mod player;
 
 use patina_core::error::AppError;
@@ -62,6 +63,59 @@ fn player_event(
     let _ = app.emit_to(player::MAIN_LABEL, "player:event", payload);
 }
 
+/// Reuses yesterday's compiled filter at once, then refreshes the lists and
+/// recompiles in the background.
+fn start_adblock(app: &AppHandle) {
+    if !content_filter::SUPPORTED {
+        return;
+    }
+    let Ok(lists_dir) = app.path().app_cache_dir().map(|d| d.join("adblock")) else {
+        tracing::warn!("adblock: no cache dir");
+        return;
+    };
+    content_filter::load_or_compile(app, None);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let started = std::time::Instant::now();
+        let changed = match patina_core::adblock::refresh_lists(&lists_dir).await {
+            Ok(changed) => changed,
+            Err(e) => {
+                tracing::warn!(error = %e, "adblock: list refresh failed");
+                return;
+            }
+        };
+        tracing::info!(
+            changed,
+            ms = started.elapsed().as_millis() as u64,
+            "adblock: lists refreshed"
+        );
+        if !changed && content_filter::store_exists(&app) {
+            return;
+        }
+        let texts = patina_core::adblock::read_lists(&lists_dir).await;
+        let started = std::time::Instant::now();
+        let rules = tauri::async_runtime::spawn_blocking(move || {
+            patina_core::adblock::to_content_rules(&texts).map(|json| {
+                let count = json.matches("\"trigger\"").count();
+                (json, count)
+            })
+        })
+        .await;
+        match rules {
+            Ok(Ok((json, count))) => {
+                tracing::info!(
+                    rules = count,
+                    ms = started.elapsed().as_millis() as u64,
+                    "adblock: lists converted"
+                );
+                content_filter::load_or_compile(&app, Some(json));
+            }
+            Ok(Err(e)) => tracing::warn!(error = %e, "adblock: conversion failed"),
+            Err(e) => tracing::warn!(error = %e, "adblock: conversion task failed"),
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -74,6 +128,10 @@ pub fn run() {
     tauri::Builder::default()
         .manage(player::Throttle::default())
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            start_adblock(app.handle());
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Resized(_) = event
                 && let Err(e) = player::fit(window.app_handle(), None)

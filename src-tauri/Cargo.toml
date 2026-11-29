@@ -27,3 +27,6 @@ tracing = "0.1.44"
 url = "2.5.9"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"

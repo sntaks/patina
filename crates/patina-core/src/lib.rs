@@ -1,3 +1,4 @@
+pub mod adblock;
 pub mod cache;
 pub mod episodes;
 pub mod error;

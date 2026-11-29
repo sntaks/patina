@@ -151,7 +151,10 @@ pub fn open<R: Runtime>(
     let (x, y, w, h) = frame(app, &window, top)?;
 
     let nav_allow = allow.clone();
-    let builder = WebviewBuilder::new(PLAYER_LABEL, WebviewUrl::External(parsed))
+    // Start on about:blank so the content filter is attached before the first
+    // real load.
+    let blank = url::Url::parse("about:blank").expect("static url");
+    let builder = WebviewBuilder::new(PLAYER_LABEL, WebviewUrl::External(blank))
         .initialization_script_for_all_frames(INIT_SCRIPT)
         .on_navigation(move |u| {
             let ok = navigation_allowed(u, &nav_allow);
@@ -168,9 +171,11 @@ pub fn open<R: Runtime>(
             NewWindowResponse::Deny
         });
 
-    window
+    let webview = window
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(storage)?;
+    crate::content_filter::attach(&webview);
+    webview.navigate(parsed).map_err(storage)?;
     tracing::info!(allow = ?allow, ?inset, top, w, h, "player opened");
     Ok(())
 }
