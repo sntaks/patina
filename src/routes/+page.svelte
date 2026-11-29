@@ -1,6 +1,12 @@
-<main class="placeholder">Patina</main>
+<main class="home-placeholder">
+  <p>Home rails arrive in the next task.</p>
+</main>
 
 <style>
-  :global(html, body) { margin: 0; background: #0b0a09; color: #eee; font: 14px system-ui; }
-  .placeholder { display: grid; place-items: center; height: 100vh; opacity: 0.4; }
+  .home-placeholder {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    color: var(--faint);
+  }
 </style>

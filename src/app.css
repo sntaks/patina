@@ -1,0 +1,234 @@
+@import "@fontsource-variable/archivo/wdth.css";
+
+:root {
+  /* Ground and surfaces: cast bronze aged to verdigris */
+  --bg: #0b100e;
+  --surface: #111a17;
+  --raise: #18241f;
+  --raise-hi: #20302a;
+  --line: #22332d;
+  --scrim: rgba(4, 10, 8, 0.72);
+
+  /* Text */
+  --text: #eef1ea;
+  --muted: #a9b8ad;
+  --faint: #7d8f84;
+
+  /* Metals */
+  --bronze: #c99357;
+  --brass: #e0b97f;
+
+  /* Verdigris: actions, selection, focus, progress */
+  --accent: #4cc3a5;
+  --accent-hi: #7fe0c6;
+  --accent-lo: #2f7f6c;
+  --accent-ink: #022019;
+  --accent-wash: rgba(76, 195, 165, 0.16);
+
+  --danger: #f08a7a;
+
+  /* Type */
+  --font: "Archivo Variable", system-ui, sans-serif;
+  --title-wdth: 66;
+  --title-wght: 860;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-lg: 19px;
+  --fs-xl: 28px;
+  --fs-display: clamp(44px, 5.2vw, 76px);
+
+  /* Space (4px base) */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+  --gutter: 48px;
+
+  /* Shape and depth */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+  --shadow-card: 0 14px 30px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 30px 80px rgba(0, 0, 0, 0.7);
+
+  /* Motion: short, ease-out, transform/opacity only */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-fast: 150ms;
+  --t-med: 200ms;
+  --t-slow: 250ms;
+
+  --nav-h: 64px;
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--bg);
+}
+
+/* Body stays transparent so the fixed glow layer below shows over the html background. */
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Verdigris glow: a fixed layer composited once, not a body background repainted on scroll. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(1200px 600px at 85% -10%, rgba(76, 195, 165, 0.1), transparent 60%);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--r-sm);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: var(--r-pill);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--raise-hi);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+input {
+  caret-color: var(--accent-hi);
+}
+
+.title {
+  margin: 0;
+  font-weight: var(--title-wght);
+  font-variation-settings: "wdth" var(--title-wdth);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  line-height: 0.95;
+  text-wrap: balance;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 24px 0 18px;
+  border: 0;
+  border-radius: var(--r-md);
+  font-weight: 700;
+  font-size: 16px;
+  cursor: pointer;
+  transition:
+    transform var(--t-fast) var(--ease),
+    background-color var(--t-fast) var(--ease);
+}
+.btn:active {
+  transform: scale(0.97);
+}
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+.btn svg {
+  width: 22px;
+  height: 22px;
+}
+.btn-play {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.btn-play:hover:not(:disabled) {
+  background: var(--accent-hi);
+}
+.btn-quiet {
+  background: rgba(120, 140, 130, 0.32);
+  color: var(--text);
+}
+.btn-quiet:hover:not(:disabled) {
+  background: rgba(120, 140, 130, 0.46);
+}
+
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease);
+}
+.icon-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.icon-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+  }
+}
