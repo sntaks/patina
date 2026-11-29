@@ -11,3 +11,25 @@ pub enum AppError {
     #[error("storage error: {0}")]
     Storage(String),
 }
+
+impl AppError {
+    fn kind(&self) -> &'static str {
+        match self {
+            AppError::Network(_) => "network",
+            AppError::Tmdb { .. } => "tmdb",
+            AppError::NoToken => "no_token",
+            AppError::InvalidRequest(_) => "invalid_request",
+            AppError::Storage(_) => "storage",
+        }
+    }
+}
+
+impl serde::Serialize for AppError {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("AppError", 2)?;
+        st.serialize_field("kind", self.kind())?;
+        st.serialize_field("message", &self.to_string())?;
+        st.end()
+    }
+}
