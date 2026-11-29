@@ -7,7 +7,7 @@ use patina_core::error::AppError;
 use patina_core::guard::allowlist_for;
 use patina_core::images::{ImageCache, evict_images};
 use patina_core::library::Library;
-use patina_core::model::PlayRequest;
+use patina_core::model::{MediaKind, PlayRequest};
 use patina_core::progress;
 use patina_core::providers::{embed_url, provider};
 use patina_core::settings::{self, TokenStore};
@@ -88,7 +88,13 @@ fn player_event(
         return;
     }
     tracing::debug!(payload = %text.chars().take(300).collect::<String>(), "player event");
-    let Some(p) = progress::parse_player_event(&payload["data"]) else {
+    let data = &payload["data"];
+    let Some(p) = progress::parse_player_event(data) else {
+        if progress::player_event_kind(data) == Some(progress::ProgressEvent::Pause)
+            && let Some((media, id, pct)) = session.on_bare_pause(now)
+        {
+            save_progress(&state, media, id, pct);
+        }
         return;
     };
     let Some(step) = session.on_progress(&p, now) else {
@@ -110,13 +116,17 @@ fn player_event(
         let _ = app.emit_to(player::MAIN_LABEL, "player:ended", ());
     }
     if step.persist {
-        let lib = state.library.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if let Err(e) = lib.continue_progress(step.media, step.id, pct) {
-                tracing::warn!(error = %e, "saving progress failed");
-            }
-        });
+        save_progress(&state, step.media, step.id, pct);
     }
+}
+
+fn save_progress(state: &commands::AppState, media: MediaKind, id: u64, pct: f32) {
+    let lib = state.library.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = lib.continue_progress(media, id, pct) {
+            tracing::warn!(error = %e, "saving progress failed");
+        }
+    });
 }
 
 /// Reuses yesterday's compiled filter at once, then refreshes the lists and

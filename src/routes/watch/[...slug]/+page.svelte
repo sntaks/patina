@@ -17,6 +17,7 @@
   import { page } from "$app/state";
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import {
+    continueList,
     continueUpsert,
     getDetails,
     getSeason,
@@ -266,6 +267,11 @@
 
       if (d) {
         const now = Math.floor(Date.now() / 1000);
+        // Reopening the same movie or episode keeps its saved progress.
+        const prior = (await continueList().catch(() => [])).find(
+          (c) => c.media === t.media && c.tmdb_id === t.id && c.season === t.season && c.episode === t.episode,
+        );
+        if (!alive) return;
         await continueUpsert({
           tmdb_id: t.id,
           media: t.media,
@@ -274,8 +280,8 @@
           season: t.season,
           episode: t.episode,
           provider: provider || null,
-          progress: null,
-          started_at: now,
+          progress: prior?.progress ?? null,
+          started_at: prior?.started_at ?? now,
           updated_at: now,
         }).catch(toastError);
         if (!alive) return;

@@ -24,16 +24,8 @@ pub struct Progress {
 /// Parses a provider payload. `None` for anything that is not a
 /// `PLAYER_EVENT` with a finite, positive duration and a finite current time.
 pub fn parse_player_event(data: &Value) -> Option<Progress> {
-    if data["type"].as_str()? != "PLAYER_EVENT" {
-        return None;
-    }
+    let event = player_event_kind(data)?;
     let inner = &data["data"];
-    let event = match inner["event"].as_str()? {
-        "play" => ProgressEvent::Play,
-        "pause" => ProgressEvent::Pause,
-        "timeupdate" => ProgressEvent::TimeUpdate,
-        _ => ProgressEvent::Other,
-    };
     let current = inner["currentTime"].as_f64().filter(|c| c.is_finite())?;
     let duration = inner["duration"]
         .as_f64()
@@ -42,6 +34,20 @@ pub fn parse_player_event(data: &Value) -> Option<Progress> {
         event,
         current,
         duration,
+    })
+}
+
+/// The event name of a `PLAYER_EVENT`, with or without times (vixsrc sends
+/// play/pause without `currentTime`/`duration`).
+pub fn player_event_kind(data: &Value) -> Option<ProgressEvent> {
+    if data["type"].as_str()? != "PLAYER_EVENT" {
+        return None;
+    }
+    Some(match data["data"]["event"].as_str()? {
+        "play" => ProgressEvent::Play,
+        "pause" => ProgressEvent::Pause,
+        "timeupdate" => ProgressEvent::TimeUpdate,
+        _ => ProgressEvent::Other,
     })
 }
 
@@ -73,25 +79,39 @@ mod tests {
         assert!(!is_ended(&p));
     }
 
+    /// Recorded `{origin, data}` payloads as Rust receives them from the init script.
+    const VIXSRC_TIMEUPDATE: &str = r#"{"data":{"data":{"currentTime":2,"duration":8175.708333,"event":"timeupdate","video_id":"214325"},"type":"PLAYER_EVENT"},"origin":"https://vixsrc.to"}"#;
+    const VIXSRC_PLAY: &str = r#"{"data":{"data":{"data":{"newstate":"playing","oldstate":"buffering","playReason":"external","reason":"playing","type":"play","viewable":1},"event":"play","video_id":"214325"},"type":"PLAYER_EVENT"},"origin":"https://vixsrc.to"}"#;
+
+    fn payload(raw: &str) -> Value {
+        serde_json::from_str(raw).unwrap()
+    }
+
     #[test]
     fn parse_player_event_vixsrc() {
-        // Same top-level shape; on play/pause vixsrc nests player state under data.data.
-        let sample = json!({"type":"PLAYER_EVENT","data":{"event":"pause","currentTime":600.5,"duration":3000,"data":{"paused":true}}});
-        let p = parse_player_event(&sample).unwrap();
-        assert_eq!(p.event, ProgressEvent::Pause);
-        assert_eq!(p.current, 600.5);
-        assert_eq!(p.duration, 3000.0);
-        assert!((pct(&p) - 20.0167).abs() < 0.001);
-        let play =
-            json!({"type":"PLAYER_EVENT","data":{"event":"play","currentTime":0,"duration":3000}});
-        assert_eq!(
-            parse_player_event(&play).unwrap().event,
-            ProgressEvent::Play
-        );
+        let p = parse_player_event(&payload(VIXSRC_TIMEUPDATE)["data"]).unwrap();
+        assert_eq!(p.event, ProgressEvent::TimeUpdate);
+        assert_eq!(p.current, 2.0);
+        assert_eq!(p.duration, 8175.708333);
+        assert!((pct(&p) - 0.02446).abs() < 0.001);
         let seek = json!({"type":"PLAYER_EVENT","data":{"event":"seeked","currentTime":1,"duration":3000}});
         assert_eq!(
             parse_player_event(&seek).unwrap().event,
             ProgressEvent::Other
+        );
+    }
+
+    #[test]
+    fn vixsrc_play_without_times_is_not_progress() {
+        let data = &payload(VIXSRC_PLAY)["data"];
+        assert_eq!(parse_player_event(data), None);
+        assert_eq!(player_event_kind(data), Some(ProgressEvent::Play));
+        let pause = json!({"type":"PLAYER_EVENT","data":{"event":"pause","video_id":"214325"}});
+        assert_eq!(parse_player_event(&pause), None);
+        assert_eq!(player_event_kind(&pause), Some(ProgressEvent::Pause));
+        assert_eq!(
+            player_event_kind(&json!({"type":"MEDIA_DATA","data":{"event":"pause"}})),
+            None
         );
     }
 

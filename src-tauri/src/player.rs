@@ -388,6 +388,8 @@ struct Playing {
     id: u64,
     ended_sent: bool,
     last_saved: Option<Instant>,
+    /// Last percentage seen this session, for pauses that carry no times.
+    last_pct: Option<f32>,
 }
 
 /// What to do with one progress event.
@@ -412,6 +414,7 @@ impl Session {
             id,
             ended_sent: false,
             last_saved: None,
+            last_pct: None,
         });
     }
 
@@ -423,6 +426,7 @@ impl Session {
     pub fn on_progress(&self, p: &Progress, now: Instant) -> Option<Step> {
         let mut guard = self.lock();
         let s = guard.as_mut()?;
+        s.last_pct = Some(progress::pct(p));
         let ended = progress::is_ended(p) && !s.ended_sent;
         s.ended_sent |= ended;
         let due = s
@@ -438,6 +442,15 @@ impl Session {
             persist,
             ended,
         })
+    }
+
+    /// A pause without times (vixsrc): the last known percentage to save, if any.
+    pub fn on_bare_pause(&self, now: Instant) -> Option<(MediaKind, u64, f32)> {
+        let mut guard = self.lock();
+        let s = guard.as_mut()?;
+        let pct = s.last_pct?;
+        s.last_saved = Some(now);
+        Some((s.media, s.id, pct))
     }
 }
 
@@ -527,6 +540,19 @@ mod tests {
             s.on_progress(&tick(ProgressEvent::TimeUpdate, 1.0), at(25)),
             None
         );
+    }
+
+    #[test]
+    fn bare_pause_saves_last_known_progress_only() {
+        let s = Session::default();
+        let now = Instant::now();
+        assert_eq!(s.on_bare_pause(now), None);
+        s.start(MediaKind::Movie, 603);
+        assert_eq!(s.on_bare_pause(now), None);
+        s.on_progress(&tick(ProgressEvent::TimeUpdate, 300.0), now);
+        assert_eq!(s.on_bare_pause(now), Some((MediaKind::Movie, 603, 10.0)));
+        s.start(MediaKind::Movie, 603);
+        assert_eq!(s.on_bare_pause(now), None);
     }
 
     #[test]
