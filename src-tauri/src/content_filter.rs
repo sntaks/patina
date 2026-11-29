@@ -7,45 +7,41 @@ use tauri::{AppHandle, Runtime, Webview};
 /// Whether this platform can apply content filters at all.
 pub const SUPPORTED: bool = cfg!(target_os = "linux");
 
-#[cfg(target_os = "linux")]
-pub fn store_exists<R: Runtime>(app: &AppHandle<R>) -> bool {
-    use tauri::Manager;
-    app.path()
-        .app_data_dir()
-        .ok()
-        .and_then(|d| std::fs::read_dir(d.join(imp::STORE_DIR)).ok())
-        .is_some_and(|mut d| d.next().is_some())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn store_exists<R: Runtime>(_app: &AppHandle<R>) -> bool {
-    true
-}
-
 /// Loads the previously compiled filter (`rules == None`) or compiles and
 /// saves `rules` as the new one. Asynchronous: the result lands in a global
-/// that `attach` reads. Failures are logged.
+/// that `attach` reads. Failures are logged. The receiver yields whether a
+/// filter is now loaded (a dropped sender also means "no").
 #[cfg(target_os = "linux")]
-pub fn load_or_compile<R: Runtime>(app: &AppHandle<R>, rules: Option<String>) {
+pub fn load_or_compile<R: Runtime>(
+    app: &AppHandle<R>,
+    rules: Option<String>,
+) -> tokio::sync::oneshot::Receiver<bool> {
     use tauri::Manager;
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let dir = match app.path().app_data_dir() {
         Ok(d) => d.join(imp::STORE_DIR),
         Err(e) => {
             tracing::warn!(error = %e, "content filter: no app data dir");
-            return;
+            return rx;
         }
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
         tracing::warn!(error = %e, "content filter: cannot create store dir");
-        return;
+        return rx;
     }
-    if let Err(e) = app.run_on_main_thread(move || imp::start(&dir, rules)) {
+    if let Err(e) = app.run_on_main_thread(move || imp::start(&dir, rules, tx)) {
         tracing::warn!(error = %e, "content filter: main thread unavailable");
     }
+    rx
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn load_or_compile<R: Runtime>(_app: &AppHandle<R>, _rules: Option<String>) {}
+pub fn load_or_compile<R: Runtime>(
+    _app: &AppHandle<R>,
+    _rules: Option<String>,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    tokio::sync::oneshot::channel().1
+}
 
 /// Adds the compiled filter (if any) to `webview`. Call before the first real
 /// navigation so it applies from the first load.
@@ -85,10 +81,12 @@ mod imp {
         saving: bool,
         started: Instant,
         _bytes: Option<glib::Bytes>,
+        tx: Option<tokio::sync::oneshot::Sender<bool>>,
     }
 
-    pub fn start(dir: &Path, rules: Option<String>) {
+    pub fn start(dir: &Path, rules: Option<String>, tx: tokio::sync::oneshot::Sender<bool>) {
         let Ok(path) = CString::new(dir.to_string_lossy().as_bytes()) else {
+            tracing::warn!("content filter: store path contains a NUL byte");
             return;
         };
         let ident = CString::new(IDENTIFIER).expect("no nul");
@@ -98,6 +96,7 @@ mod imp {
             saving,
             started: Instant::now(),
             _bytes: bytes,
+            tx: Some(tx),
         }));
         // SAFETY: main thread; `pending` is reclaimed exactly once in `done`.
         unsafe {
@@ -130,7 +129,7 @@ mod imp {
         data: *mut c_void,
     ) {
         // SAFETY: `data` is the Box leaked in `start`; runs on the main thread.
-        let pending = unsafe { Box::from_raw(data.cast::<Pending>()) };
+        let mut pending = unsafe { Box::from_raw(data.cast::<Pending>()) };
         let store = source.cast::<ffi::WebKitUserContentFilterStore>();
         let mut err: *mut glib_ffi::GError = std::ptr::null_mut();
         // SAFETY: `store` and `result` are what GIO handed this callback.
@@ -159,6 +158,9 @@ mod imp {
             } else {
                 tracing::info!(error = %msg, "no stored content filter loaded");
             }
+            if let Some(tx) = pending.tx.take() {
+                let _ = tx.send(false);
+            }
             return;
         }
         let old = FILTER
@@ -173,6 +175,9 @@ mod imp {
             ms = pending.started.elapsed().as_millis() as u64,
             "content filter {past}"
         );
+        if let Some(tx) = pending.tx.take() {
+            let _ = tx.send(true);
+        }
     }
 
     pub fn add_to(view: &webkit2gtk::WebView) {

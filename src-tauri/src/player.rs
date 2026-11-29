@@ -175,7 +175,10 @@ pub fn open<R: Runtime>(
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(storage)?;
     crate::content_filter::attach(&webview);
-    webview.navigate(parsed).map_err(storage)?;
+    if let Err(e) = webview.navigate(parsed) {
+        close(app);
+        return Err(storage(e));
+    }
     tracing::info!(allow = ?allow, ?inset, top, w, h, "player opened");
     Ok(())
 }

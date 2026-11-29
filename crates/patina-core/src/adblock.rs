@@ -36,11 +36,16 @@ pub const FILTER_LISTS: &[(&str, &str)] = &[
 pub const MAX_RULES: usize = 150_000;
 
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+const MAX_FUTURE_SKEW: Duration = Duration::from_secs(24 * 3600);
 
 pub(crate) fn needs_refresh(mtime: Option<SystemTime>, now: SystemTime) -> bool {
     match mtime {
         None => true,
-        Some(t) => now.duration_since(t).is_ok_and(|age| age >= MAX_AGE),
+        Some(t) => match now.duration_since(t) {
+            Ok(age) => age >= MAX_AGE,
+            // A clock that was wrong when the file was written: trust small skews only.
+            Err(e) => e.duration() > MAX_FUTURE_SKEW,
+        },
     }
 }
 
@@ -75,8 +80,8 @@ pub(crate) async fn refresh_from(dir: &Path, lists: &[(&str, &str)]) -> Result<b
             continue;
         }
         match download(&client, url, &file).await {
-            Ok(()) => {
-                changed = true;
+            Ok(differs) => {
+                changed |= differs;
                 have_any = true;
             }
             Err(e) => {
@@ -92,7 +97,9 @@ pub(crate) async fn refresh_from(dir: &Path, lists: &[(&str, &str)]) -> Result<b
     }
 }
 
-async fn download(client: &reqwest::Client, url: &str, file: &Path) -> Result<(), AppError> {
+/// Fetches `url` into `file`. Returns whether the content differs from what
+/// was there; identical content only refreshes the mtime.
+async fn download(client: &reqwest::Client, url: &str, file: &Path) -> Result<bool, AppError> {
     let net = |e: reqwest::Error| AppError::Network(e.without_url().to_string());
     let resp = client.get(url).send().await.map_err(net)?;
     let status = resp.status();
@@ -100,7 +107,21 @@ async fn download(client: &reqwest::Client, url: &str, file: &Path) -> Result<()
         return Err(AppError::Network(format!("status {}", status.as_u16())));
     }
     let bytes = resp.bytes().await.map_err(net)?;
-    crate::images::write_atomic(file, &bytes).await
+    if tokio::fs::read(file).await.is_ok_and(|old| old == bytes) {
+        let touch = std::fs::File::options()
+            .write(true)
+            .open(file)
+            .and_then(|f| f.set_modified(SystemTime::now()));
+        return match touch {
+            Ok(()) => Ok(false),
+            // Could not mark it fresh: rewrite, which also does.
+            Err(_) => crate::images::write_atomic(file, &bytes)
+                .await
+                .map(|()| false),
+        };
+    }
+    crate::images::write_atomic(file, &bytes).await?;
+    Ok(true)
 }
 
 /// Reads the downloaded lists in `FILTER_LISTS` order, skipping missing ones.
@@ -114,10 +135,23 @@ pub async fn read_lists(dir: &Path) -> Vec<String> {
     out
 }
 
+/// Lines the converter would panic on (a panic aborts release builds), or
+/// that it cannot represent anyway. Non-ASCII lines panic in the `$domain=`
+/// IDNA step and are rejected by the converter regardless; a bare `|ws://`
+/// pattern with a negated option hits an `unreachable!`.
+fn convertible(line: &str) -> bool {
+    if !line.is_ascii() {
+        return false;
+    }
+    let pattern = line.trim_start().trim_start_matches("@@");
+    !(pattern.starts_with("|ws://") && pattern.contains('~'))
+}
+
 /// Converts filter lists to WebKit content-blocker JSON (a JSON array).
-/// Order: block rules, exceptions, the first-party-document exception, then
-/// element hiding, so exceptions only cancel earlier blocks. Rules the
-/// converter does not support are skipped.
+/// `$badfilter` handling and conversion come from adblock's `FilterSet`.
+/// Order: blocks, element hiding, exceptions, then the first-party-document
+/// exception, so exceptions only cancel earlier rules. Unsupported rules are
+/// skipped.
 pub fn to_content_rules(list_texts: &[String]) -> Result<String, AppError> {
     to_content_rules_capped(list_texts, MAX_RULES)
 }
@@ -126,40 +160,49 @@ pub(crate) fn to_content_rules_capped(
     list_texts: &[String],
     cap: usize,
 ) -> Result<String, AppError> {
-    use adblock::content_blocking::{CbRuleEquivalent, CbType, ignore_previous_fp_documents};
-    use adblock::lists::{ParseOptions, ParsedLine, parse_filter};
+    use adblock::content_blocking::{CbType, ignore_previous_fp_documents};
+    use adblock::lists::{FilterSet, ParseOptions};
 
-    let opts = ParseOptions::default();
-    let (mut blocks, mut exceptions, mut hides) = (Vec::new(), Vec::new(), Vec::new());
+    let mut set = FilterSet::new(true);
     for text in list_texts {
-        for line in text.lines() {
-            // debug=true keeps the raw line, which the converter requires.
-            let Ok(parsed) = parse_filter(line, true, opts) else {
-                continue;
-            };
-            if matches!(&parsed, ParsedLine::Network(f) if f.is_badfilter()) {
-                continue;
-            }
-            let cosmetic = matches!(parsed, ParsedLine::Cosmetic(_));
-            let Ok(equivalent) = CbRuleEquivalent::try_from(parsed) else {
-                continue;
-            };
-            for rule in equivalent {
-                match (&rule.action.typ, cosmetic) {
-                    (_, true) => hides.push(rule),
-                    (CbType::IgnorePreviousRules, false) => exceptions.push(rule),
-                    _ => blocks.push(rule),
-                }
-            }
-        }
+        let safe = text
+            .lines()
+            .filter(|l| convertible(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        set.add_filter_list(safe, ParseOptions::default());
     }
-    let network_budget = cap.saturating_sub(1);
-    blocks.extend(exceptions);
-    blocks.truncate(network_budget);
+    let (mut rules, _) = set
+        .into_content_blocking()
+        .map_err(|()| AppError::InvalidRequest("filter set not in debug mode".into()))?;
+
+    let fp = ignore_previous_fp_documents();
+    let has_fp = rules.last() == Some(&fp);
+    if has_fp {
+        rules.pop();
+    }
+    let (mut exceptions, rest): (Vec<_>, Vec<_>) = rules
+        .into_iter()
+        .partition(|r| r.action.typ == CbType::IgnorePreviousRules);
+    let (mut hides, mut blocks): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|r| r.action.typ == CbType::CssDisplayNone);
+
+    // Exceptions and the document exception keep their room; blocks, then
+    // hides, fill what is left.
+    let fp_room = usize::from(has_fp);
+    exceptions.truncate(cap.saturating_sub(fp_room));
+    let mut room = cap - exceptions.len() - fp_room;
+    blocks.truncate(room);
+    room -= blocks.len();
+    hides.truncate(room);
+
     let mut all = blocks;
-    all.push(ignore_previous_fp_documents());
     all.extend(hides);
-    all.truncate(cap);
+    all.extend(exceptions);
+    if has_fp {
+        all.push(fp);
+    }
     serde_json::to_string(&all).map_err(|e| AppError::Storage(e.to_string()))
 }
 
@@ -202,6 +245,10 @@ mod tests {
         assert!(!needs_refresh(Some(now - Duration::from_secs(3600)), now));
         assert!(!needs_refresh(Some(now + Duration::from_secs(60)), now));
         assert!(needs_refresh(
+            Some(now + Duration::from_secs(2 * 24 * 3600)),
+            now
+        ));
+        assert!(needs_refresh(
             Some(now - Duration::from_secs(8 * 24 * 3600)),
             now
         ));
@@ -226,10 +273,68 @@ mod tests {
 
     #[test]
     fn rule_cap_enforced() {
-        let text: String = (0..50).map(|i| format!("||ad{i}.example.com^\n")).collect();
-        let out = rules(&text, 10);
-        assert_eq!(out.len(), 10);
+        let mut text: String = (0..50).map(|i| format!("||ad{i}.example.com^\n")).collect();
+        text.push_str("@@||ok1.example.com^\n@@||ok2.example.com^\n");
+        let ignores = |out: &[serde_json::Value]| {
+            out.iter()
+                .filter(|r| r["action"]["type"] == "ignore-previous-rules")
+                .count()
+        };
         let uncapped = rules(&text, 1000);
         assert!(uncapped.len() > 50);
+        let out = rules(&text, 10);
+        assert_eq!(out.len(), 10);
+        // Two exceptions plus the document exception survive the cap.
+        assert_eq!(ignores(&out), ignores(&uncapped));
+    }
+
+    #[test]
+    fn badfilter_disables_target() {
+        let out = rules(
+            "||ads.example.com^\n||ads.example.com^$badfilter\n||keep.example.com^\n",
+            100,
+        );
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains(r"ads\\.example\\.com"), "{text}");
+        assert!(text.contains(r"keep\\.example\\.com"), "{text}");
+    }
+
+    #[test]
+    fn malformed_lines_do_not_panic() {
+        let bad = [
+            "||x.com^$domain=\u{fc}.xn--zz",
+            "||\u{fc}ber.example^",
+            "##.\u{fc}ber",
+            "|ws://$~websocket",
+            "@@|ws://$script,~websocket",
+        ];
+        let text = format!("{}\n||fine.example.com^\n", bad.join("\n"));
+        let out = rules(&text, 100);
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(text.contains(r"fine\\.example\\.com"));
+        assert!(!text.contains("xn--zz") && !text.contains("ws:"));
+    }
+
+    #[test]
+    #[ignore = "needs the app's cached filter lists"]
+    fn converts_cached_real_lists() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let dir = std::path::Path::new(&home).join(".cache/dev.patina.app/adblock");
+        let texts: Vec<String> = FILTER_LISTS
+            .iter()
+            .filter_map(|(name, _)| std::fs::read_to_string(list_path(&dir, name)).ok())
+            .collect();
+        if texts.is_empty() {
+            eprintln!("no cached lists in {}", dir.display());
+            return;
+        }
+        let json = to_content_rules(&texts).unwrap();
+        let n = serde_json::from_str::<Vec<serde_json::Value>>(&json)
+            .unwrap()
+            .len();
+        eprintln!("converted {n} rules from {} lists", texts.len());
+        assert!(n > 0 && n <= MAX_RULES);
     }
 }

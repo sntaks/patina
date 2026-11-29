@@ -73,7 +73,7 @@ fn start_adblock(app: &AppHandle) {
         tracing::warn!("adblock: no cache dir");
         return;
     };
-    content_filter::load_or_compile(app, None);
+    let loaded = content_filter::load_or_compile(app, None);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let started = std::time::Instant::now();
@@ -89,7 +89,7 @@ fn start_adblock(app: &AppHandle) {
             ms = started.elapsed().as_millis() as u64,
             "adblock: lists refreshed"
         );
-        if !changed && content_filter::store_exists(&app) {
+        if !changed && loaded.await.unwrap_or(false) {
             return;
         }
         let texts = patina_core::adblock::read_lists(&lists_dir).await;
