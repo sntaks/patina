@@ -4,6 +4,7 @@
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { tokenStatus } from "$lib/api";
+  import DetailsModal from "$lib/components/DetailsModal.svelte";
   import Nav from "$lib/components/Nav.svelte";
   import Toast from "$lib/components/Toast.svelte";
   import { toastError } from "$lib/stores/toast.svelte";
@@ -30,5 +31,8 @@
     <Nav />
   {/if}
   {@render children()}
+  {#if !bare}
+    <DetailsModal />
+  {/if}
 {/if}
 <Toast />

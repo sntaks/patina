@@ -80,6 +80,7 @@
 
 html {
   background: var(--bg);
+  scrollbar-gutter: stable;
 }
 
 /* Body stays transparent so the fixed glow layer below shows over the html background. */
