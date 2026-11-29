@@ -98,7 +98,7 @@
       </div>
       <b>{card.title}</b>
       <small>
-        <span class="score">★ {card.rating.toFixed(1)}</span>
+        {#if card.rating > 0}<span class="score">★ {card.rating.toFixed(1)}</span>{/if}
         {#if card.year}<span>{card.year}</span>{/if}
       </small>
     </div>
@@ -124,10 +124,6 @@
     line-height: 0.78;
     color: var(--bg);
     -webkit-text-stroke: 3px var(--bronze);
-    /* Fixed box so the loading skeleton can match the real width. */
-    width: 168px;
-    text-align: right;
-    flex: none;
     margin-right: -26px;
     letter-spacing: -0.06em;
     user-select: none;

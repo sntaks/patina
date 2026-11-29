@@ -380,10 +380,10 @@
     width: 300px;
     aspect-ratio: 16 / 9;
   }
-  /* Real ranked item: 168px numeral box, -26px overlap, 146px poster. */
+  /* Approximates a one-digit numeral (about 84px) less the 26px overlap, then the 146px poster. */
   .skel.ranked {
     width: 146px;
-    margin-left: 142px;
+    margin-left: 58px;
     aspect-ratio: 2 / 3;
   }
   .link {

@@ -60,7 +60,7 @@
           <h1 class="title name">{c.title}</h1>
         {/if}
         <div class="meta">
-          <span class="score">★ {c.rating.toFixed(1)}</span>
+          {#if c.rating > 0}<span class="score">★ {c.rating.toFixed(1)}</span>{/if}
           {#if c.year}<span>{c.year}</span>{/if}
           <span class="tag">{c.media === "movie" ? "Movie" : "TV"}</span>
         </div>
@@ -124,6 +124,7 @@
     inset: 0;
     z-index: 1;
     background:
+      linear-gradient(0deg, var(--bg) 0%, var(--bg) 4%, transparent 40%),
       linear-gradient(
         90deg,
         color-mix(in srgb, var(--bg) 92%, transparent) 0%,
@@ -131,7 +132,6 @@
         color-mix(in srgb, var(--bg) 35%, transparent) 50%,
         transparent 72%
       ),
-      linear-gradient(0deg, var(--bg) 0%, transparent 35%),
       linear-gradient(90deg, var(--hero-tint), transparent 60%);
   }
   .copy {
