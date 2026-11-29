@@ -211,9 +211,24 @@ impl Cache {
         }
     }
 
-    pub fn clear(&self) {
-        if let Err(e) = lock(&self.inner.conn).execute("DELETE FROM responses", []) {
-            tracing::warn!(error = %e, "cache clear failed");
+    /// Deletes every cached response and returns the payload bytes freed.
+    pub fn clear(&self) -> u64 {
+        let conn = lock(&self.inner.conn);
+        let result = (|| -> rusqlite::Result<i64> {
+            let bytes = conn.query_row(
+                "SELECT COALESCE(SUM(length(json)), 0) FROM responses",
+                [],
+                |r| r.get(0),
+            )?;
+            conn.execute("DELETE FROM responses", [])?;
+            Ok(bytes)
+        })();
+        match result {
+            Ok(bytes) => bytes.max(0) as u64,
+            Err(e) => {
+                tracing::warn!(error = %e, "cache clear failed");
+                0
+            }
         }
     }
 }
