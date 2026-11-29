@@ -47,14 +47,14 @@
 </script>
 
 <section class="eps">
-  <h3>
-    Episodes
+  <div class="top">
+    <h3>Episodes</h3>
     <select aria-label="Season" bind:value={current}>
       {#each ordered as s (s.number)}
         <option value={s.number}>{s.number === 0 ? "Specials" : `Season ${s.number}`}</option>
       {/each}
     </select>
-  </h3>
+  </div>
 
   {#if error}
     <div class="err" role="alert">
@@ -72,7 +72,12 @@
     {/each}
   {:else}
     {#each season.episodes as ep (ep.number)}
-      <button class="ep" onclick={() => play("tv", id, season!.number, ep.number)}>
+      <button
+        class="ep"
+        aria-label="Play episode {ep.number}: {ep.name}"
+        aria-describedby={ep.overview ? `ep-${season.number}-${ep.number}` : undefined}
+        onclick={() => play("tv", id, season!.number, ep.number)}
+      >
         <span class="n">{ep.number}</span>
         {#if ep.still}
           <img src={img("w300", ep.still)} alt="" loading="lazy" decoding="async" />
@@ -84,7 +89,7 @@
             {ep.name}
             {#if isResume(season.number, ep.number)}<span class="mark">Continue</span>{/if}
           </b>
-          {#if ep.overview}<small>{ep.overview}</small>{/if}
+          {#if ep.overview}<small id="ep-{season.number}-{ep.number}">{ep.overview}</small>{/if}
         </div>
         <span class="rt">{ep.runtime ? formatRuntime(ep.runtime) : ""}</span>
       </button>
@@ -96,11 +101,14 @@
   .eps {
     padding: 0 40px 40px;
   }
-  h3 {
+  .top {
     display: flex;
     justify-content: space-between;
     align-items: center;
     margin: 0 0 var(--s3);
+  }
+  h3 {
+    margin: 0;
     font-size: 20px;
   }
   select {

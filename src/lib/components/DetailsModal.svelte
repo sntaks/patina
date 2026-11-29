@@ -38,33 +38,36 @@
   let error = $state<string | null>(null);
   let run = 0;
 
-  // History entries pushed since the modal appeared; Back pops them all so the page underneath is restored.
-  let depth = 0;
-  let opener: HTMLElement | null = null;
-
+  // True when the title param appeared through in-app navigation, so history.back() returns to the page that opened it.
+  let openedInApp = false;
   let tracking = false;
+  let closing = false;
+  let opener: HTMLElement | null = null;
 
   afterNavigate((nav) => {
     if (!ref) {
-      depth = 0;
       tracking = false;
+      openedInApp = false;
       return;
     }
     if (!tracking) {
       tracking = true;
-      depth = nav.type === "enter" ? 0 : 1;
-    } else if (nav.type === "popstate") depth = Math.max(0, depth + (nav.delta ?? 0));
-    else depth += 1;
+      openedInApp = nav.type !== "enter";
+    }
   });
 
   function close() {
-    if (depth > 0) {
-      history.go(-depth);
+    if (closing) return;
+    closing = true;
+    if (openedInApp) {
+      history.back();
       return;
     }
     const url = new URL(page.url);
     url.searchParams.delete("title");
-    void goto(url.pathname + url.search + url.hash, { replaceState: true, noScroll: true, keepFocus: true });
+    void goto(url.pathname + url.search + url.hash, { replaceState: true, noScroll: true, keepFocus: true }).finally(() => {
+      closing = false;
+    });
   }
 
   $effect(() => {
@@ -74,7 +77,13 @@
       dialog.showModal();
     } else if (!ref && dialog.open) {
       dialog.close();
+      closing = false;
       if (opener?.isConnected) opener.focus({ preventScroll: true });
+      else {
+        const fallback = document.querySelector<HTMLElement>("main") ?? document.body;
+        if (!fallback.hasAttribute("tabindex")) fallback.setAttribute("tabindex", "-1");
+        fallback.focus({ preventScroll: true });
+      }
       opener = null;
     }
   });
@@ -106,16 +115,19 @@
   });
 
   const realSeasons = $derived(details?.seasons.filter((s) => s.number >= 1) ?? []);
-  const firstSeason = $derived(realSeasons.map((s) => s.number).sort((a, b) => a - b)[0] ?? 1);
+  // First real season, else Specials; null when the title lists no seasons at all.
+  const firstSeason = $derived(
+    realSeasons.map((s) => s.number).sort((a, b) => a - b)[0] ?? details?.seasons[0]?.number ?? null,
+  );
 
   const target = $derived.by(() => {
     if (!details) return null;
     if (details.card.media === "movie") return { season: null, episode: null };
-    return {
-      season: resumeEntry?.season ?? firstSeason,
-      episode: resumeEntry?.episode ?? 1,
-    };
+    const season = resumeEntry?.season ?? firstSeason;
+    return { season, episode: season == null ? null : (resumeEntry?.episode ?? 1) };
   });
+
+  const canPlay = $derived(details?.card.media === "movie" || target?.season != null);
 
   const playLabel = $derived.by(() => {
     if (!details || !target) return "Play";
@@ -141,13 +153,14 @@
   async function toggleList() {
     if (!details) return;
     const c = details.card;
+    const token = run;
     const was = inList;
     inList = !was;
     try {
       if (was) await watchlistRemove(c.media, c.id);
       else await watchlistAdd(c);
     } catch (e) {
-      inList = was;
+      if (token === run) inList = was;
       toastError(e);
     }
   }
@@ -169,8 +182,11 @@
     }
   }
 
+  let downOnBackdrop = false;
+
   function backdropClick(e: MouseEvent) {
-    if (e.target === dialog) close();
+    if (e.target === dialog && downOnBackdrop) close();
+    downOnBackdrop = false;
   }
 </script>
 
@@ -183,7 +199,11 @@
     e.preventDefault();
     close();
   }}
+  onpointerdown={(e) => (downOnBackdrop = e.target === dialog)}
   onclick={backdropClick}
+  onclose={() => {
+    if (ref) close();
+  }}
 >
   <button class="icon-btn x" aria-label="Close" onclick={close}><Icon name="close" /></button>
   <div class="scroll" bind:this={scroller}>
@@ -214,7 +234,9 @@
             {#if details.genres.length}<span>{details.genres.join(", ")}</span>{/if}
           </div>
           <div class="actions">
-            <button class="btn btn-play" onclick={playMain}><Icon name="play" />{playLabel}</button>
+            {#if canPlay}
+              <button class="btn btn-play" onclick={playMain}><Icon name="play" />{playLabel}</button>
+            {/if}
             <button class="btn btn-quiet" aria-pressed={inList} onclick={toggleList}>
               <Icon name={inList ? "check" : "plus"} />My List
             </button>
@@ -223,7 +245,7 @@
         </div>
       </div>
       <div class="body">
-        <p>{details.overview}</p>
+        {#if details.overview}<p>{details.overview}</p>{:else}<span></span>{/if}
         {#if facts.length}
           <dl>
             {#each facts as [k, v] (k)}

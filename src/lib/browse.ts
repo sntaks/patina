@@ -2,9 +2,13 @@ import { goto } from "$app/navigation";
 import { page } from "$app/state";
 import type { MediaKind } from "$lib/api";
 
-/** Task 10's details modal reads the `title` query param. */
+/** Task 10's details modal reads the `title` query param. Switching titles inside an open modal replaces the entry. */
 export function openDetails(media: MediaKind, id: number): void {
-  void goto(`${page.url.pathname}?title=${media}-${id}`, { noScroll: true, keepFocus: true });
+  void goto(`${page.url.pathname}?title=${media}-${id}`, {
+    noScroll: true,
+    keepFocus: true,
+    replaceState: page.url.searchParams.has("title"),
+  });
 }
 
 export function play(media: MediaKind, id: number, season?: number | null, episode?: number | null): void {
