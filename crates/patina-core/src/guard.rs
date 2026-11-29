@@ -1,0 +1,87 @@
+//! Navigation guard for the player webview: decides which hosts an embed may
+//! load as its top-level document.
+
+use url::Url;
+
+use crate::providers::Provider;
+
+/// Extra hosts each provider needs beyond its base host, keyed by provider key.
+/// Filled from the Task 2 spike results (`docs/spike-results.md`).
+const EXTRA_HOSTS: &[(&str, &[&str])] = &[];
+
+/// Label-aligned suffix match: `cdn.vixsrc.to` matches `vixsrc.to`,
+/// `evilvixsrc.to` and `vixsrc.to.evil.com` do not.
+pub fn host_allowed(host: &str, allow: &[String]) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    allow.iter().any(|a| {
+        let a = a.to_ascii_lowercase();
+        host == a || host.ends_with(&format!(".{a}"))
+    })
+}
+
+/// Navigation is allowed to http(s) URLs on an allowlisted host, to `about:`
+/// and `data:` documents (players use them for frames and seeking), and to
+/// `blob:` URLs created by an allowlisted origin (HLS/MSE playback).
+/// Everything else is denied.
+pub fn navigation_allowed(url: &Url, allow: &[String]) -> bool {
+    match url.scheme() {
+        "http" | "https" => url.host_str().is_some_and(|h| host_allowed(h, allow)),
+        "about" | "data" => true,
+        "blob" => match url.origin() {
+            url::Origin::Tuple(_, host, _) => host_allowed(&host.to_string(), allow),
+            url::Origin::Opaque(_) => false,
+        },
+        _ => false,
+    }
+}
+
+/// The provider's base host (without a leading `www.`) plus its known extra hosts.
+pub fn allowlist_for(p: &Provider) -> Vec<String> {
+    let mut hosts = Vec::new();
+    if let Some(host) = Url::parse(p.base_url).ok().and_then(|u| u.host_str().map(str::to_owned)) {
+        hosts.push(host.strip_prefix("www.").unwrap_or(&host).to_owned());
+    }
+    if let Some((_, extra)) = EXTRA_HOSTS.iter().find(|(k, _)| *k == p.key) {
+        hosts.extend(extra.iter().map(|h| (*h).to_owned()));
+    }
+    hosts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::provider;
+
+    fn allow() -> Vec<String> {
+        vec!["vixsrc.to".to_owned()]
+    }
+
+    #[test]
+    fn host_suffix_match_is_label_aligned() {
+        assert!(host_allowed("cdn.vixsrc.to", &allow()));
+        assert!(host_allowed("vixsrc.to", &allow()));
+        assert!(host_allowed("VIXSRC.TO.", &allow()));
+        assert!(!host_allowed("vixsrc.to.evil.com", &allow()));
+        assert!(!host_allowed("evilvixsrc.to", &allow()));
+    }
+
+    #[test]
+    fn navigation_rules_per_scheme() {
+        let ok = |s: &str| navigation_allowed(&Url::parse(s).unwrap(), &allow());
+        assert!(ok("https://vixsrc.to/movie/603"));
+        assert!(ok("http://cdn.vixsrc.to/x"));
+        assert!(ok("about:blank"));
+        assert!(ok("blob:https://vixsrc.to/3f2a-11"));
+        assert!(!ok("blob:https://ads.example.com/3f2a"));
+        assert!(ok("data:text/html,hi"));
+        assert!(!ok("javascript:alert(1)"));
+        assert!(!ok("https://ads.example.com/"));
+    }
+
+    #[test]
+    fn allowlist_strips_www() {
+        let hosts = allowlist_for(provider("vidking").unwrap());
+        assert_eq!(hosts[0], "vidking.net");
+        assert!(host_allowed("www.vidking.net", &hosts));
+    }
+}
