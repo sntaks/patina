@@ -186,24 +186,28 @@ impl Cache {
 
     pub fn evict_to(&self, max_bytes: u64) {
         let conn = lock(&self.inner.conn);
+        // One statement: deletes the oldest rows whose preceding bytes are
+        // still below the excess, so the lock is held briefly.
         let result = (|| -> rusqlite::Result<()> {
-            let mut total: i64 = conn.query_row(
+            let total: i64 = conn.query_row(
                 "SELECT COALESCE(SUM(length(json)), 0) FROM responses",
                 [],
                 |r| r.get(0),
             )?;
-            let mut stmt =
-                conn.prepare("SELECT key, length(json) FROM responses ORDER BY fetched_at ASC")?;
-            let rows: Vec<(String, i64)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            for (key, len) in rows {
-                if total <= max_bytes as i64 {
-                    break;
-                }
-                conn.execute("DELETE FROM responses WHERE key = ?1", [key])?;
-                total -= len;
+            let excess = total - max_bytes.min(i64::MAX as u64) as i64;
+            if excess <= 0 {
+                return Ok(());
             }
+            conn.execute(
+                "DELETE FROM responses WHERE key IN (
+                    SELECT key FROM (
+                        SELECT key, SUM(length(json)) OVER (ORDER BY fetched_at, key)
+                            - length(json) AS before
+                        FROM responses
+                    ) WHERE before < ?1
+                )",
+                [excess],
+            )?;
             Ok(())
         })();
         if let Err(e) = result {

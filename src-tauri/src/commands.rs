@@ -57,6 +57,9 @@ pub(crate) fn validate_settings(s: &Settings) -> Result<(), AppError> {
     if let Some(k) = s.provider_order.iter().find(|k| provider(k).is_none()) {
         return invalid(format!("unknown provider {k}"));
     }
+    if s.auto_next_secs > 60 {
+        return invalid("auto_next_secs must be 0 to 60".into());
+    }
     let mut seen: Vec<&str> = s.provider_order.iter().map(String::as_str).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -365,6 +368,14 @@ mod tests {
         assert!(validate_settings(&Settings::default()).is_ok());
         let s = Settings {
             default_provider: "nope".into(),
+            ..Settings::default()
+        };
+        assert!(matches!(
+            validate_settings(&s),
+            Err(AppError::InvalidRequest(_))
+        ));
+        let s = Settings {
+            auto_next_secs: 61,
             ..Settings::default()
         };
         assert!(matches!(

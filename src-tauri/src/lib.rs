@@ -16,12 +16,21 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[tauri::command]
-async fn player_open(app: AppHandle, req: PlayRequest, inset: Inset) -> Result<String, AppError> {
+async fn player_open(
+    app: AppHandle,
+    state: tauri::State<'_, commands::AppState>,
+    req: PlayRequest,
+    inset: Inset,
+) -> Result<String, AppError> {
     commands::validate_play_request(&req)?;
-    let key = req
-        .provider
-        .clone()
-        .unwrap_or_else(|| patina_core::providers::providers()[0].key.to_owned());
+    let key = req.provider.clone().unwrap_or_else(|| {
+        state
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .default_provider
+            .clone()
+    });
     let p = provider(&key)
         .ok_or_else(|| AppError::InvalidRequest(format!("unknown provider {key}")))?;
     let url = embed_url(p, &req)?;
@@ -200,7 +209,7 @@ pub fn run() {
         )
         .init();
 
-    // The whole app shares two async workers; the runtime must outlive `run`.
+    // The whole app shares two async workers; `runtime` stays alive until `run` returns.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -263,5 +272,4 @@ pub fn run() {
                 patina_core::adblock::clear_marker(&dir.join("adblock"));
             }
         });
-    drop(runtime);
 }
