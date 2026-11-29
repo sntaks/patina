@@ -2,10 +2,28 @@
 //! WebKit content-blocker JSON. The lists are fetched at runtime and never
 //! committed (GPL / CC-BY-SA).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::error::AppError;
+
+/// Name of the compiled filter in the WebKit store. It carries the converter
+/// version, so a converter fix never reuses a filter compiled by the old one.
+pub const STORE_IDENTIFIER: &str = "patina-v3";
+
+/// Files in the WebKit filter store left by older converter versions, which
+/// can be deleted once the current filter has compiled (each is ~50 MB).
+pub fn stale_store_files<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    current: &str,
+) -> Vec<&'a str> {
+    let keep = format!("ContentRuleList-{current}");
+    names
+        .into_iter()
+        .filter(|n| n.starts_with("ContentRuleList-") && *n != keep)
+        .collect()
+}
 
 /// (name, url). Order matters: earlier lists win when the rule cap is hit.
 pub const FILTER_LISTS: &[(&str, &str)] = &[
@@ -198,11 +216,28 @@ pub(crate) fn to_content_rules_capped(
     use adblock::content_blocking::{CbType, ignore_previous_fp_documents};
     use adblock::lists::{FilterSet, ParseOptions};
 
+    // Cosmetic exceptions (`site#@#selector`) are applied here, not by the
+    // converter: it emits each one as "hide <selector> everywhere except site",
+    // which turned `redtube.com#@#svg` into hiding every svg icon on every page.
+    let mut exceptions_by_selector: HashMap<String, Exception> = HashMap::new();
     let mut set = FilterSet::new(true);
     for text in list_texts {
         let safe = text
             .lines()
             .filter(|l| convertible(l))
+            .filter(|l| {
+                // No `#@#` line ever reaches the converter (see above).
+                if !l.contains("#@#") || l.trim_start().starts_with('!') {
+                    return true;
+                }
+                if let Some((scope, selector)) = cosmetic_exception(l) {
+                    exceptions_by_selector
+                        .entry(selector)
+                        .and_modify(|e| e.merge(scope.clone()))
+                        .or_insert(scope);
+                }
+                false
+            })
             .collect::<Vec<_>>()
             .join("\n");
         set.add_filter_list(safe, ParseOptions::default());
@@ -219,9 +254,10 @@ pub(crate) fn to_content_rules_capped(
     let (mut exceptions, rest): (Vec<_>, Vec<_>) = rules
         .into_iter()
         .partition(|r| r.action.typ == CbType::IgnorePreviousRules);
-    let (mut hides, mut blocks): (Vec<_>, Vec<_>) = rest
+    let (hides, mut blocks): (Vec<_>, Vec<_>) = rest
         .into_iter()
         .partition(|r| r.action.typ == CbType::CssDisplayNone);
+    let mut hides = apply_cosmetic_exceptions(hides, &exceptions_by_selector);
 
     // Exceptions and the document exception keep their room; blocks, then
     // hides, fill what is left.
@@ -241,6 +277,98 @@ pub(crate) fn to_content_rules_capped(
     serde_json::to_string(&all).map_err(|e| AppError::Storage(e.to_string()))
 }
 
+/// Where a cosmetic exception applies.
+#[derive(Debug, Clone, PartialEq)]
+enum Exception {
+    /// `#@#sel` with no domain: the generic hide is cancelled everywhere.
+    Everywhere,
+    /// `a.com,b.com#@#sel`: the generic hide is cancelled on these sites.
+    Sites(Vec<String>),
+}
+
+impl Exception {
+    fn merge(&mut self, other: Exception) {
+        match (self, other) {
+            (Exception::Everywhere, _) => {}
+            (me, Exception::Everywhere) => *me = Exception::Everywhere,
+            (Exception::Sites(mine), Exception::Sites(theirs)) => {
+                for d in theirs {
+                    if !mine.contains(&d) {
+                        mine.push(d);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Parses a `#@#` line. `#@#sel` cancels everywhere; `a.com,~b.com#@#sel`
+/// keeps only the plain domains. A line whose domains are all negated
+/// (`~a.com#@#sel`) means nothing we can express and returns `None`.
+fn cosmetic_exception(line: &str) -> Option<(Exception, String)> {
+    let (domains, selector) = line.trim().split_once("#@#")?;
+    let selector = selector.trim();
+    if selector.is_empty() {
+        return None;
+    }
+    if domains.trim().is_empty() {
+        return Some((Exception::Everywhere, selector.to_owned()));
+    }
+    let plain: Vec<String> = domains
+        .split(',')
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && !d.starts_with('~'))
+        .map(str::to_owned)
+        .collect();
+    (!plain.is_empty()).then(|| (Exception::Sites(plain), selector.to_owned()))
+}
+
+/// Applies cosmetic exceptions to the generic (site-independent) hide rules:
+/// selectors excepted everywhere are dropped, site exceptions become
+/// `unless-domain`. Multi-selector rules are split so only the excepted
+/// selector is affected.
+fn apply_cosmetic_exceptions(
+    hides: Vec<adblock::content_blocking::CbRule>,
+    exceptions: &HashMap<String, Exception>,
+) -> Vec<adblock::content_blocking::CbRule> {
+    if exceptions.is_empty() {
+        return hides;
+    }
+    let mut out = Vec::with_capacity(hides.len());
+    for rule in hides {
+        let generic = rule.trigger.if_domain.is_none();
+        let selector = rule.action.selector.clone().unwrap_or_default();
+        let parts: Vec<&str> = selector.split(',').map(str::trim).collect();
+        if !generic || !parts.iter().any(|p| exceptions.contains_key(*p)) {
+            out.push(rule);
+            continue;
+        }
+        let (excepted, kept): (Vec<&str>, Vec<&str>) =
+            parts.into_iter().partition(|p| exceptions.contains_key(*p));
+        if !kept.is_empty() {
+            let mut r = rule.clone();
+            r.action.selector = Some(kept.join(", "));
+            out.push(r);
+        }
+        for sel in excepted {
+            let Exception::Sites(domains) = &exceptions[sel] else {
+                continue; // cancelled everywhere
+            };
+            let mut r = rule.clone();
+            r.action.selector = Some(sel.to_owned());
+            let unless = r.trigger.unless_domain.get_or_insert_with(Vec::new);
+            for d in domains {
+                let d = format!("*{d}");
+                if !unless.contains(&d) {
+                    unless.push(d);
+                }
+            }
+            out.push(r);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +376,72 @@ mod tests {
     fn rules(text: &str, cap: usize) -> Vec<serde_json::Value> {
         let json = to_content_rules_capped(&[text.to_string()], cap).unwrap();
         serde_json::from_str(&json).unwrap()
+    }
+
+    fn hides(out: &[serde_json::Value]) -> Vec<&serde_json::Value> {
+        out.iter()
+            .filter(|r| r["action"]["type"] == "css-display-none")
+            .collect()
+    }
+
+    #[test]
+    fn stale_store_files_keeps_current_and_unrelated() {
+        let names = [
+            "ContentRuleList-patina",
+            "ContentRuleList-patina-v2",
+            "other.db",
+        ];
+        assert_eq!(
+            stale_store_files(names, "patina-v2"),
+            vec!["ContentRuleList-patina"]
+        );
+    }
+
+    #[test]
+    fn negated_only_exception_leaves_hide_untouched() {
+        let out = rules("##.x-ad\n~a.example#@#.x-ad\n", 100);
+        let h = hides(&out);
+        assert_eq!(h.len(), 1);
+        assert!(h[0]["trigger"].get("unless-domain").is_none(), "{:?}", h[0]);
+    }
+
+    #[test]
+    fn domainless_exception_cancels_generic_hide_everywhere() {
+        let out = rules("##.wps-player-wrap\n#@#.wps-player-wrap\n", 100);
+        assert!(hides(&out).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn site_exceptions_for_one_selector_merge() {
+        let lists = [
+            "##.promo\na.example#@#.promo\n".to_string(),
+            "b.example#@#.promo\n".to_string(),
+        ];
+        let out: Vec<serde_json::Value> =
+            serde_json::from_str(&to_content_rules_capped(&lists, 100).unwrap()).unwrap();
+        let h = hides(&out);
+        assert_eq!(h.len(), 1);
+        assert_eq!(
+            h[0]["trigger"]["unless-domain"],
+            serde_json::json!(["*a.example", "*b.example"])
+        );
+    }
+
+    #[test]
+    fn lone_cosmetic_exception_hides_nothing() {
+        // uBO "unbreak" has `redtube.com#@#svg` with no `##svg` to cancel; it
+        // must not become "hide every svg everywhere except redtube.com".
+        let out = rules("redtube.com#@#svg\n", 100);
+        assert!(hides(&out).is_empty(), "unexpected hide rules: {out:?}");
+    }
+
+    #[test]
+    fn cosmetic_exception_still_cancels_its_generic_hide() {
+        let out = rules("##.ad-banner\nsite.example#@#.ad-banner\n", 100);
+        let h = hides(&out);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0]["action"]["selector"], ".ad-banner");
+        assert_eq!(h[0]["trigger"]["unless-domain"][0], "*site.example");
     }
 
     #[test]

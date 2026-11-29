@@ -68,7 +68,8 @@ mod imp {
     use webkit2gtk::glib::{self, ffi as glib_ffi};
 
     pub const STORE_DIR: &str = "adblock-store";
-    const IDENTIFIER: &str = "patina";
+    /// Versioned name (see `STORE_IDENTIFIER`): a converter fix forces a recompile.
+    const IDENTIFIER: &str = patina_core::adblock::STORE_IDENTIFIER;
 
     struct FilterPtr(*mut ffi::WebKitUserContentFilter);
     // SAFETY: only dereferenced on the GTK main thread; the Mutex guards the slot.
@@ -82,6 +83,7 @@ mod imp {
         started: Instant,
         _bytes: Option<glib::Bytes>,
         tx: Option<tokio::sync::oneshot::Sender<bool>>,
+        dir: std::path::PathBuf,
     }
 
     pub fn start(dir: &Path, rules: Option<String>, tx: tokio::sync::oneshot::Sender<bool>) {
@@ -97,6 +99,7 @@ mod imp {
             started: Instant::now(),
             _bytes: bytes,
             tx: Some(tx),
+            dir: dir.to_path_buf(),
         }));
         // SAFETY: main thread; `pending` is reclaimed exactly once in `done`.
         unsafe {
@@ -175,8 +178,31 @@ mod imp {
             ms = pending.started.elapsed().as_millis() as u64,
             "content filter {past}"
         );
+        // The current filter is in place (compiled or loaded), so older ones can go.
+        remove_stale(&pending.dir);
         if let Some(tx) = pending.tx.take() {
             let _ = tx.send(true);
+        }
+    }
+
+    /// Deletes filters compiled by older converter versions.
+    fn remove_stale(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        for name in
+            patina_core::adblock::stale_store_files(names.iter().map(String::as_str), IDENTIFIER)
+        {
+            match std::fs::remove_file(dir.join(name)) {
+                Ok(()) => tracing::info!(file = name, "removed stale content filter"),
+                Err(e) => {
+                    tracing::warn!(file = name, error = %e, "could not remove stale content filter")
+                }
+            }
         }
     }
 
