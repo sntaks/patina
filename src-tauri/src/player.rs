@@ -88,19 +88,33 @@ const INIT_SCRIPT: &str = r#"
 /// Where the player sits, in the main page's CSS pixels. The page's CSS pixel
 /// can differ from the window's logical pixel (desktop text scaling), so Rust
 /// converts using `css_width` and sizes the player from the real window.
-/// `bottom` reserves a strip below the player (the auto-next card).
+/// `bottom` reserves a strip below the player (the auto-next card) and
+/// `right` a column beside it (the episodes panel).
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Inset {
     pub top: f64,
     pub css_width: f64,
     #[serde(default)]
     pub bottom: f64,
+    #[serde(default)]
+    pub right: f64,
 }
 
-/// Player (top, bottom) insets in logical pixels, kept so window resizes can re-fit it.
-static INSETS_LOGICAL: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+/// Player insets in logical pixels, kept so window resizes can re-fit it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Insets {
+    pub top: f64,
+    pub bottom: f64,
+    pub right: f64,
+}
 
-fn insets_lock() -> std::sync::MutexGuard<'static, (f64, f64)> {
+static INSETS_LOGICAL: Mutex<Insets> = Mutex::new(Insets {
+    top: 0.0,
+    bottom: 0.0,
+    right: 0.0,
+});
+
+fn insets_lock() -> std::sync::MutexGuard<'static, Insets> {
     INSETS_LOGICAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -119,43 +133,52 @@ fn page_size<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Result<(f64,
     Ok((size.width, size.height))
 }
 
-/// Logical (x, y, w, h) filling the page between `top` and `bottom` logical
-/// pixels. Fullscreen drops the top bar but keeps the bottom strip, so the
-/// auto-next card stays reachable.
+/// Logical (x, y, w, h) filling the page inside the insets. Fullscreen drops
+/// the top bar but keeps the bottom strip and right column, so the auto-next
+/// card and the episodes panel stay reachable.
 pub fn frame_rect(
     page_w: f64,
     page_h: f64,
-    top: f64,
-    bottom: f64,
+    insets: Insets,
     fullscreen: bool,
 ) -> (f64, f64, f64, f64) {
-    let top = if fullscreen { 0.0 } else { top.max(0.0) };
-    let bottom = bottom.max(0.0);
-    (0.0, top, page_w, (page_h - top - bottom).max(0.0))
+    let top = if fullscreen { 0.0 } else { insets.top.max(0.0) };
+    let bottom = insets.bottom.max(0.0);
+    let right = insets.right.max(0.0);
+    (
+        0.0,
+        top,
+        (page_w - right).max(0.0),
+        (page_h - top - bottom).max(0.0),
+    )
 }
 
 fn frame<R: Runtime>(
     app: &AppHandle<R>,
     window: &Window<R>,
-    (top, bottom): (f64, f64),
+    insets: Insets,
 ) -> Result<(f64, f64, f64, f64), AppError> {
     let (w, h) = page_size(app, window)?;
     let fullscreen = window.is_fullscreen().unwrap_or(false);
-    Ok(frame_rect(w, h, top, bottom, fullscreen))
+    Ok(frame_rect(w, h, insets, fullscreen))
 }
 
 fn insets_logical<R: Runtime>(
     app: &AppHandle<R>,
     window: &Window<R>,
     inset: Inset,
-) -> Result<(f64, f64), AppError> {
+) -> Result<Insets, AppError> {
     let width = page_size(app, window)?.0;
     let ratio = if inset.css_width > 0.0 {
         width / inset.css_width
     } else {
         1.0
     };
-    Ok((inset.top * ratio, inset.bottom * ratio))
+    Ok(Insets {
+        top: inset.top * ratio,
+        bottom: inset.bottom * ratio,
+        right: inset.right * ratio,
+    })
 }
 
 /// Opens (replacing any existing) player webview. Must not be called from the
@@ -526,21 +549,34 @@ mod tests {
 
     #[test]
     fn frame_rect_insets() {
+        let ins = |top, bottom, right| Insets { top, bottom, right };
         assert_eq!(
-            frame_rect(1920.0, 1080.0, 48.0, 0.0, false),
+            frame_rect(1920.0, 1080.0, ins(48.0, 0.0, 0.0), false),
             (0.0, 48.0, 1920.0, 1032.0)
         );
         assert_eq!(
-            frame_rect(1920.0, 1080.0, 48.0, 96.0, false),
+            frame_rect(1920.0, 1080.0, ins(48.0, 96.0, 0.0), false),
             (0.0, 48.0, 1920.0, 936.0)
         );
         assert_eq!(
-            frame_rect(1920.0, 1080.0, 48.0, 96.0, true),
+            frame_rect(1920.0, 1080.0, ins(48.0, 96.0, 0.0), true),
             (0.0, 0.0, 1920.0, 984.0)
         );
         assert_eq!(
-            frame_rect(100.0, 50.0, 48.0, 96.0, false),
+            frame_rect(100.0, 50.0, ins(48.0, 96.0, 0.0), false),
             (0.0, 48.0, 100.0, 0.0)
+        );
+        assert_eq!(
+            frame_rect(1920.0, 1080.0, ins(48.0, 0.0, 420.0), false),
+            (0.0, 48.0, 1500.0, 1032.0)
+        );
+        assert_eq!(
+            frame_rect(1920.0, 1080.0, ins(48.0, 96.0, 420.0), true),
+            (0.0, 0.0, 1500.0, 984.0)
+        );
+        assert_eq!(
+            frame_rect(300.0, 500.0, ins(48.0, 0.0, 420.0), false),
+            (0.0, 48.0, 0.0, 452.0)
         );
     }
 

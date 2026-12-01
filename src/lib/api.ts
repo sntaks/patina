@@ -108,14 +108,16 @@ export interface Settings {
   play_mode: PlayMode;
 }
 
-/** CSS-pixel top and bottom insets of the player area and the page's CSS width. */
+/** CSS-pixel insets of the player area (top bar, bottom strip, right panel) and the page's CSS width. */
 export interface Inset {
   top: number;
   css_width: number;
   bottom?: number;
+  right?: number;
 }
 
-export type AppErrorKind = "network" | "tmdb" | "no_token" | "invalid_request" | "storage";
+export type AppErrorKind =
+  "network" | "tmdb" | "no_token" | "invalid_request" | "storage";
 
 export interface AppError {
   kind: AppErrorKind;
@@ -143,9 +145,11 @@ export interface PlayerProgress {
   event: "play" | "pause" | "timeupdate" | "other";
 }
 
-export const getLayout = (page: Page) => invoke<RailKey[]>("get_layout", { page });
+export const getLayout = (page: Page) =>
+  invoke<RailKey[]>("get_layout", { page });
 export const getRail = (key: RailKey) => invoke<Rail>("get_rail", { key });
-export const getHero = (media: MediaKind) => invoke<HeroItem[]>("get_hero", { media });
+export const getHero = (media: MediaKind) =>
+  invoke<HeroItem[]>("get_hero", { media });
 export const getDetails = (media: MediaKind, id: number) =>
   invoke<Details>("get_details", { media, id });
 export const getSeason = (id: number, season: number) =>
@@ -154,7 +158,8 @@ export const getGenres = (media: MediaKind) =>
   invoke<[number, string][]>("get_genres", { media });
 export const search = (query: string) => invoke<Card[]>("search", { query });
 
-export const watchlistAdd = (card: Card) => invoke<void>("watchlist_add", { card });
+export const watchlistAdd = (card: Card) =>
+  invoke<void>("watchlist_add", { card });
 export const watchlistRemove = (media: MediaKind, id: number) =>
   invoke<void>("watchlist_remove", { media, id });
 export const watchlistList = () => invoke<Card[]>("watchlist_list");
@@ -173,7 +178,8 @@ export const nextEpisode = (id: number, season: number, episode: number) =>
   invoke<[number, number] | null>("next_episode", { id, season, episode });
 
 export const settingsGet = () => invoke<Settings>("settings_get");
-export const settingsSet = (settings: Settings) => invoke<void>("settings_set", { settings });
+export const settingsSet = (settings: Settings) =>
+  invoke<void>("settings_set", { settings });
 
 export const tokenSet = (token: string) => invoke<void>("token_set", { token });
 export const tokenStatus = () => invoke<boolean>("token_status");
@@ -182,25 +188,34 @@ export const tokenClear = () => invoke<void>("token_clear");
 /** Bytes freed across cached responses and images. */
 export const cacheClear = () => invoke<number>("cache_clear");
 
-export const openExternal = (req: PlayRequest) => invoke<void>("open_external", { req });
+export const openExternal = (req: PlayRequest) =>
+  invoke<void>("open_external", { req });
 
 /** Resolves to the embed URL being played. */
 export const playerOpen = (req: PlayRequest, inset: Inset) =>
   invoke<string>("player_open", { req, inset });
-export const playerBounds = (inset: Inset) => invoke<void>("player_bounds", { inset });
+export const playerBounds = (inset: Inset) =>
+  invoke<void>("player_bounds", { inset });
 export const playerClose = () => invoke<void>("player_close");
 
-export const onCacheUpdated = (cb: (key: string) => void): Promise<UnlistenFn> =>
+export const onCacheUpdated = (
+  cb: (key: string) => void,
+): Promise<UnlistenFn> =>
   listen<{ key: string }>("cache:updated", (e) => cb(e.payload.key));
 
-export const onPlayerEvent = (cb: (payload: PlayerEvent) => void): Promise<UnlistenFn> =>
+export const onPlayerEvent = (
+  cb: (payload: PlayerEvent) => void,
+): Promise<UnlistenFn> =>
   listen<PlayerEvent>("player:event", (e) => cb(e.payload));
 
-export const onPlayerProgress = (cb: (p: PlayerProgress) => void): Promise<UnlistenFn> =>
+export const onPlayerProgress = (
+  cb: (p: PlayerProgress) => void,
+): Promise<UnlistenFn> =>
   listen<PlayerProgress>("player:progress", (e) => cb(e.payload));
 
 /** Fires once per player session, when playback reaches the last second. */
-export const onPlayerEnded = (cb: () => void): Promise<UnlistenFn> => listen("player:ended", () => cb());
+export const onPlayerEnded = (cb: () => void): Promise<UnlistenFn> =>
+  listen("player:ended", () => cb());
 
 const IMAGE_SCHEME = "patina-img";
 
@@ -208,8 +223,11 @@ const IMAGE_SCHEME = "patina-img";
 // Android rewrite them to `http://scheme.localhost`.
 function imageBase(): string {
   const httpStyle =
-    typeof navigator !== "undefined" && /Windows|Android/i.test(navigator.userAgent);
-  return httpStyle ? `http://${IMAGE_SCHEME}.localhost` : `${IMAGE_SCHEME}://localhost`;
+    typeof navigator !== "undefined" &&
+    /Windows|Android/i.test(navigator.userAgent);
+  return httpStyle
+    ? `http://${IMAGE_SCHEME}.localhost`
+    : `${IMAGE_SCHEME}://localhost`;
 }
 
 /** URL of a TMDB image served by the local cache. `path` starts with `/`, e.g. `/abc.jpg`. */
