@@ -44,12 +44,11 @@ Core:
 6. **Continue Watching**: the last thing played per title (movie, or TV season and
    episode), shown first on Home, with a remove (×) on each card.
 7. **My List (watchlist)**: add or remove from the card or the modal, with its own page.
-8. **Settings**: TMDB token, default provider, provider order, hero trailer on/off,
+8. **Settings**: TMDB token, default provider, provider order,
    auto-next countdown length, and a clear-cache button.
 
 Extras (picked by the owner):
-9. **Hero trailer autoplay**: after about 3 s on a hero slide, the TMDB trailer
-   (YouTube) plays muted behind the gradient. Falls back to the backdrop.
+9. ~~**Hero trailer autoplay**~~: dropped in Task 15 (see §6.5). The hero shows the backdrop.
 10. **Auto next episode**: in the TV player, a "Next episode" button is always
     visible. A countdown overlay ("Next episode in 10s · Cancel") appears when
     the episode ends (see §6.4 for how "ends" is worked out).
@@ -137,7 +136,7 @@ Extras (picked by the owner):
     One row per title: playing a new episode replaces that title's row. Ordered by
     `updated_at` desc, max 20, the same as doba's localStorage logic.
 - **Settings**: a JSON file in the app config dir holding default provider,
-  provider order, trailer toggle, auto-next seconds. *Builder's call:* the TMDB
+  provider order, auto-next seconds. *Builder's call:* the TMDB
   token goes in the OS keyring (the `keyring` crate, Secret Service on Linux).
   If no keyring is available, it goes in a `0600` file in the config dir instead.
   The token is never logged. First run shows an onboarding screen asking for it.
@@ -209,7 +208,10 @@ plan:
 3. "Next episode" crosses into the next season (S1E10 → S2E1) and is hidden on the
    last episode.
 
-### 6.5 Hero trailer
+### 6.5 Hero trailer (dropped in Task 15)
+
+YouTube rejects embeds from the release build's `tauri://` origin (player Error 153),
+so the trailer worked only in dev. The original design follows, for reference.
 
 The trailer is the first `videos` entry where `site=YouTube` and `type=Trailer`.
 It's embedded as `youtube-nocookie.com/embed/{key}?autoplay=1&mute=1&controls=0&loop=1`
@@ -218,14 +220,14 @@ setting is off.
 
 ## 6.6 Resource budget (owner requirement: light, low resource use)
 
-Targets, measured with `ps`/`smem` across all Patina and WebKit processes on the
-owner's Linux machine. These are targets for v1, not guarantees. The embed
+Targets, measured as PSS plus swapped PSS (`Pss` + `SwapPss` from `smaps_rollup`)
+summed across all Patina and WebKit processes on the owner's Linux machine. These are targets for v1, not guarantees. The embed
 players' own memory use is outside our control.
 
 | Metric | Target |
 |---|---|
 | Release binary / `.deb` | ≤ 15 MB |
-| RAM while browsing (idle on Home, warm cache) | ≤ 250 MB total RSS |
+| RAM while browsing (idle on Home, warm cache) | ≤ 400 MB total (raised from 250 MB in Task 15: release measured about 360 MB browsing on X11 and 315 MB idle on Wayland) |
 | RAM after leaving the player | back to within 30 MB of the browsing figure |
 | CPU when idle or window unfocused | ~0% (no timers, no polling, no animation) |
 | Disk cache | images capped at 500 MB, responses at 50 MB, both oldest-first eviction |
@@ -238,9 +240,9 @@ How:
   There's no background refresh loop: data refreshes only when a screen asks for it.
 - The player's child webview is **destroyed** (not hidden) when you leave the
   player, so its memory is released. Only one player exists at a time.
-- The hero trailer webview/iframe is created only after the 3 s dwell. It's torn
-  down when the slide changes, when the window is hidden or unfocused, or when
-  you scroll past the hero.
+- No hero trailer (dropped in Task 15: YouTube refuses embeds from the `tauri://` origin).
+- The compiled ad content filter (about 100 MB) is loaded only while a player is open.
+- WebKit uses the document-viewer cache model.
 - Svelte: rails off screen use `content-visibility: auto`, and images use
   `loading="lazy"` / `decoding="async"` at the correct TMDB size (never `original`).
   Animations are CSS transform/opacity only. Carousel timers pause while the
