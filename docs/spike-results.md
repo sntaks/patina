@@ -87,7 +87,8 @@ out, so earlier PSS-only figures are not comparable.
 | RAM browsing, X11 (cold launch, Home rails scrolled, Movies, TV, one modal) | ≤ 400 MB | 356–361 MB | ✅ |
 | RAM idle on Home, X11 | ≤ 400 MB | 275 MB | ✅ |
 | RAM idle on Home, Wayland | ≤ 400 MB | 314–316 MB | ✅ |
-| RAM during playback / 30 s after leaving the player | within 30 MB of browsing | not measured: see below | ⚠️ |
+| RAM during playback (vidcore), X11 | not budgeted | 349 MB | n/a |
+| RAM 30 s after leaving the player, X11 | within 30 MB of before playing (306 MB) | 295 MB | ✅ |
 | CPU idle, window minimised (`pidstat 5 3`) | ~0% | patina 0.07%, WebKit 0.00% | ✅ |
 
 The RAM target was 250 MB. The owner raised it to 400 MB after these measurements.
@@ -103,6 +104,7 @@ Levers tried and rejected:
 Wayland costs more than X11: Mesa/LLVM (about 23 MB of `libLLVM` mapped) is loaded in
 both the UI and web processes, plus GL buffers.
 
-Playback memory could not be measured: the xdotool harness drives Patina through
-XWayland, and when a native Wayland window sits above Patina, the clicks go to that
-window instead (the pointer reports the root window).
+Driving the app with xdotool through XWayland only works while Patina is the top
+window. When a native Wayland window covers it, clicks go to that window (the pointer
+reports the root window). That made hero Play look broken in earlier runs. With Patina
+on top, hero Play and Continue Watching resume both open the player.
