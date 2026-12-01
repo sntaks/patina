@@ -2,7 +2,12 @@
 //! `UserContentFilterStore`, so this talks to `webkit2gtk-sys` directly. All
 //! WebKit calls happen on the GTK main thread. Other platforms get no-ops.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Runtime, Webview};
+
+/// A loaded filter costs ~100 MB across the app and WebKit processes, so it is
+/// held only while a player wants it.
+static IN_USE: AtomicBool = AtomicBool::new(false);
 
 /// Whether this platform can apply content filters at all.
 pub const SUPPORTED: bool = cfg!(target_os = "linux");
@@ -54,6 +59,48 @@ pub fn attach<R: Runtime>(webview: &Webview<R>) {
 
 #[cfg(not(target_os = "linux"))]
 pub fn attach<R: Runtime>(_webview: &Webview<R>) {}
+
+/// Loads the stored filter for a player about to open. True when it is ready.
+#[cfg(target_os = "linux")]
+pub async fn acquire<R: Runtime>(app: &AppHandle<R>) -> bool {
+    IN_USE.store(true, Ordering::SeqCst);
+    if imp::is_loaded() {
+        return true;
+    }
+    let rx = load_or_compile(app, None);
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx).await,
+        Ok(Ok(true))
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn acquire<R: Runtime>(_app: &AppHandle<R>) -> bool {
+    IN_USE.store(true, Ordering::SeqCst);
+    false
+}
+
+/// The player is gone: free the filter.
+pub fn release<R: Runtime>(app: &AppHandle<R>) {
+    IN_USE.store(false, Ordering::SeqCst);
+    release_unused(app);
+}
+
+/// Frees the filter unless a player holds it (call after a background load or compile).
+#[cfg(target_os = "linux")]
+pub fn release_unused<R: Runtime>(app: &AppHandle<R>) {
+    let free = || {
+        if !IN_USE.load(Ordering::SeqCst) {
+            imp::release();
+        }
+    };
+    if let Err(e) = app.run_on_main_thread(free) {
+        tracing::warn!(error = %e, "content filter: main thread unavailable");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn release_unused<R: Runtime>(_app: &AppHandle<R>) {}
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -203,6 +250,19 @@ mod imp {
                     tracing::warn!(file = name, error = %e, "could not remove stale content filter")
                 }
             }
+        }
+    }
+
+    pub fn is_loaded() -> bool {
+        FILTER.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Drops our reference to the loaded filter. Attached managers keep theirs.
+    pub fn release() {
+        if let Some(FilterPtr(f)) = FILTER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            // SAFETY: main thread; we owned this reference.
+            unsafe { ffi::webkit_user_content_filter_unref(f) };
+            tracing::info!("content filter released");
         }
     }
 
