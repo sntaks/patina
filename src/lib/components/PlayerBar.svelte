@@ -6,6 +6,10 @@
 
   const HIDE_MS = 2500;
   const BAR_H = 48;
+  /** The pointer must leave this much further than it entered before the bar stops being held. */
+  const LEAVE_Y = BAR_H * 2;
+  /** Hiding moves the player under a resting pointer; the synthetic move it triggers must not re-show the bar. */
+  const SETTLE_MS = 600;
 
   let {
     title,
@@ -43,17 +47,20 @@
     onexternal: () => void;
   } = $props();
 
-  let selectFocused = $state(false);
   let pointerInside = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let hiddenAt = 0;
 
-  const holdOpen = $derived(!armed || selectFocused || pointerInside || episodesOpen === true);
+  const holdOpen = $derived(!armed || pointerInside || episodesOpen === true);
 
   function schedule() {
     clearTimeout(timer);
     timer = undefined;
     if (holdOpen) return;
-    timer = setTimeout(() => (hidden = true), HIDE_MS);
+    timer = setTimeout(() => {
+      hidden = true;
+      hiddenAt = Date.now();
+    }, HIDE_MS);
   }
 
   function activity() {
@@ -61,9 +68,9 @@
     schedule();
   }
 
-  /** Main-window moves; the bar stays up while the pointer rests on it. */
+  /** Main-window moves; the bar stays up while the pointer rests on it, with hysteresis at its edge. */
   function onMove(e: MouseEvent) {
-    pointerInside = e.clientY <= BAR_H;
+    pointerInside = e.clientY <= (pointerInside ? LEAVE_Y : BAR_H);
     activity();
   }
 
@@ -75,7 +82,9 @@
 
   onMount(() => {
     const unlisten = onPlayerEvent((e) => {
-      if (e.patina === "active") activity();
+      if (e.patina === "active") {
+        if (!hidden || Date.now() - hiddenAt > SETTLE_MS) activity();
+      }
       else if (e.patina === "esc") onesc();
     });
     return () => void unlisten.then((u) => u());
@@ -96,8 +105,8 @@
       <select
         id="player-provider"
         value={provider}
-        onfocus={() => (selectFocused = true)}
-        onblur={() => (selectFocused = false)}
+        onfocus={activity}
+        onkeydown={activity}
         onchange={(e) => onprovider(e.currentTarget.value)}
       >
         {#each providers as key (key)}

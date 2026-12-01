@@ -15,7 +15,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { page } from "$app/state";
-  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
+  import { afterNavigate, beforeNavigate, goto, onNavigate } from "$app/navigation";
   import {
     continueList,
     continueUpsert,
@@ -105,7 +105,13 @@
     hasHistory = nav.type !== "enter" && nav.from !== null && !nav.from.url.pathname.startsWith("/watch");
   });
 
-  beforeNavigate(() => void closePlayer());
+  // The native player is a child webview over the window, so it must close before the next page shows,
+  // but only for navigations that proceed: onNavigate runs after every cancel, and its promise holds the swap.
+  // A full unload skips onNavigate, so close eagerly there.
+  beforeNavigate((nav) => {
+    if (nav.willUnload) void closePlayer();
+  });
+  onNavigate(() => closePlayer().catch(() => {}));
 
   let leaving = false;
   function leave() {
@@ -150,6 +156,10 @@
   } | null = null;
   /** "Open in browser" sticks for the rest of this watch session, next episodes included. */
   let externalChosen = false;
+  /** Bumped when a session starts or ends, so work from a previous session can tell it is stale. */
+  let generation = 0;
+  /** Bumped on every embedded open, so a slow open can't land after a newer one. */
+  let openSeq = 0;
 
   $effect(() => {
     if (mode === "embedded" && opened) {
@@ -165,9 +175,11 @@
   });
 
   function start(t: Target): () => void {
-    let alive = true;
+    const gen = ++generation;
+    const alive = () => gen === generation;
     let seenProgress = false;
     let countdownDone = false;
+    let ended = false;
     let fallback: ReturnType<typeof setTimeout> | undefined;
     let runtimeMin: Promise<number | null> = Promise.resolve(null);
 
@@ -195,24 +207,26 @@
     };
 
     function showCountdown() {
-      if (!alive || countdown || countdownDone || mode !== "embedded") return;
+      if (!alive() || countdown || countdownDone || mode !== "embedded") return;
       if (t.media !== "tv" || !next || !settings || settings.auto_next_secs <= 0) return;
       clearFallback();
       countdown = true;
     }
 
-    async function armFallback(openedAt: number) {
+    async function armFallback(openedAt: number, seq: number) {
       const minutes = await runtimeMin;
-      if (!alive || seenProgress || !minutes) return;
+      if (!alive() || seq !== openSeq || seenProgress || !minutes) return;
       const delay = (minutes * 60 - FALLBACK_LEAD_S) * 1000 - (Date.now() - openedAt);
       if (delay > 0) fallback = setTimeout(showCountdown, delay);
     }
 
     async function openEmbedded() {
+      const seq = ++openSeq;
       opened = false;
       openError = null;
       seenProgress = false;
       countdownDone = false;
+      ended = false;
       countdown = false;
       barHidden = false;
       clearFallback();
@@ -221,39 +235,43 @@
         const right = panelOpen ? PANEL_W : 0;
         await serial(() => playerOpen(req, { top: BAR_H, bottom: 0, right, css_width: width }));
       } catch (e) {
-        if (alive) openError = errorMessage(e);
+        if (alive() && seq === openSeq) openError = errorMessage(e);
         return;
       }
-      if (!alive) return;
+      if (!alive() || seq !== openSeq) return;
       opened = true;
-      if (t.media === "tv") void armFallback(Date.now());
+      if (t.media === "tv") void armFallback(Date.now(), seq);
     }
 
     async function openInBrowser() {
       try {
         await openExternal(request());
       } catch (e) {
-        if (alive) toastError(e);
+        if (alive()) toastError(e);
       }
     }
 
     const listeners = [
       onPlayerProgress(() => {
-        if (!alive) return;
+        if (!alive()) return;
         seenProgress = true;
         clearFallback();
       }),
-      onPlayerEnded(showCountdown),
+      onPlayerEnded(() => {
+        ended = true;
+        showCountdown();
+      }),
     ];
 
     session = {
       switchProvider(key) {
-        if (!alive || key === provider) return;
+        if (!alive() || key === provider) return;
         provider = key;
         if (mode === "embedded") void openEmbedded();
       },
       toExternal() {
-        if (!alive) return;
+        if (!alive()) return;
+        openSeq++;
         clearFallback();
         countdown = false;
         opened = false;
@@ -279,7 +297,7 @@
           return null;
         }),
       ]);
-      if (!alive) return;
+      if (!alive()) return;
       details = d;
       settings = s;
       if (!provider && s) provider = s.default_provider;
@@ -291,11 +309,12 @@
           .catch(() => d?.runtime ?? null);
         nextEpisode(t.id, t.season, ep)
           .then(async (n) => {
-            if (!alive) return;
+            if (!alive()) return;
             next = n;
             if (!n) return;
+            if (ended) showCountdown();
             const season = await getSeason(t.id, n[0]);
-            if (alive) nextName = season.episodes.find((x) => x.number === n[1])?.name ?? null;
+            if (alive()) nextName = season.episodes.find((x) => x.number === n[1])?.name ?? null;
           })
           .catch(() => {});
       }
@@ -306,7 +325,7 @@
         const prior = (await continueList().catch(() => [])).find(
           (c) => c.media === t.media && c.tmdb_id === t.id && c.season === t.season && c.episode === t.episode,
         );
-        if (!alive) return;
+        if (!alive()) return;
         await continueUpsert({
           tmdb_id: t.id,
           media: t.media,
@@ -319,7 +338,7 @@
           started_at: prior?.started_at ?? now,
           updated_at: now,
         }).catch(toastError);
-        if (!alive) return;
+        if (!alive()) return;
       }
 
       mode = externalChosen ? "external" : (s?.play_mode ?? "embedded");
@@ -328,7 +347,7 @@
     })();
 
     return () => {
-      alive = false;
+      generation++;
       clearFallback();
       for (const l of listeners) void l.then((u) => u());
       session = null;
