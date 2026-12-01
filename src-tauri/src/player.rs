@@ -9,12 +9,59 @@ use patina_core::progress::{self, Progress, ProgressEvent};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, WebviewUrl, Window};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
+use tauri::window::Color;
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Runtime, Webview, WebviewUrl, Window,
+};
 
 pub const PLAYER_LABEL: &str = "player";
 pub const MAIN_LABEL: &str = "main";
+
+/// Shown before the provider page paints, instead of WebKit's default white.
+const PLAYER_BG: Color = Color(0, 0, 0, 255);
+/// Reveal anyway if the provider page's load event is held up (slow ad requests).
+const REVEAL_FALLBACK: Duration = Duration::from_secs(6);
+/// Player generation: even while an opened player waits to be revealed, odd otherwise.
+/// Bumped on every open, so a late reveal from a replaced or closed player is ignored.
+static OPEN_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Starts a new generation that is waiting to be revealed.
+fn begin_reveal() -> u64 {
+    let next = (OPEN_GEN.load(Ordering::SeqCst) | 1) + 1;
+    OPEN_GEN.store(next, Ordering::SeqCst);
+    next
+}
+
+/// True exactly once for the current waiting generation.
+fn claim_reveal(generation: u64) -> bool {
+    OPEN_GEN
+        .compare_exchange(
+            generation,
+            generation + 1,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_ok()
+}
+
+fn cancel_reveal() {
+    OPEN_GEN.fetch_or(1, Ordering::SeqCst);
+}
+
+/// Shows the hidden player once per open and tells the watch page it is ready.
+fn reveal<R: Runtime>(webview: &Webview<R>, generation: u64, why: &str) {
+    if !claim_reveal(generation) {
+        return;
+    }
+    if let Err(e) = webview.show() {
+        tracing::warn!(error = %e, "player show failed");
+    }
+    let _ = webview.app_handle().emit_to(MAIN_LABEL, "player:ready", ());
+    tracing::info!(why, "player revealed");
+}
 
 /// Runs in every frame. Sub-frames forward Esc and pointer activity to the top
 /// frame; the top frame forwards those plus provider postMessage payloads to Rust.
@@ -200,11 +247,20 @@ pub fn open<R: Runtime>(
     let (x, y, w, h) = frame(app, &window, insets)?;
 
     let nav_allow = allow.clone();
+    let generation = begin_reveal();
     // Start on about:blank so the content filter is attached before the first
     // real load.
     let blank = url::Url::parse("about:blank").expect("static url");
     let builder = WebviewBuilder::new(PLAYER_LABEL, WebviewUrl::External(blank))
+        .background_color(PLAYER_BG)
         .initialization_script_for_all_frames(INIT_SCRIPT)
+        // Hidden until the provider page has loaded, so its first unstyled paints never show.
+        .on_page_load(move |wv, p| {
+            if p.event() == PageLoadEvent::Finished && matches!(p.url().scheme(), "http" | "https")
+            {
+                reveal(&wv, generation, "page loaded");
+            }
+        })
         .on_navigation(move |u| {
             let ok = navigation_allowed(u, &nav_allow);
             tracing::info!(
@@ -231,6 +287,9 @@ pub fn open<R: Runtime>(
     let webview = window
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(storage)?;
+    if let Err(e) = webview.hide() {
+        tracing::warn!(error = %e, "player hide failed");
+    }
     if diag_env("PATINA_NO_ADBLOCK").is_none() {
         crate::content_filter::attach(&webview);
     } else {
@@ -241,6 +300,11 @@ pub fn open<R: Runtime>(
         close(app);
         return Err(storage(e));
     }
+    let late = webview.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(REVEAL_FALLBACK);
+        reveal(&late, generation, "fallback timeout");
+    });
     tracing::info!(allow = ?allow, ?inset, y, w, h, "player opened");
     Ok(())
 }
@@ -270,6 +334,7 @@ pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), A
 /// Destroys the player webview so its memory is released, and leaves any
 /// fullscreen the player put the window into.
 pub fn close<R: Runtime>(app: &AppHandle<R>) {
+    cancel_reveal();
     if let Some(wv) = app.get_webview(PLAYER_LABEL)
         && let Err(e) = wv.close()
     {
@@ -578,6 +643,24 @@ fn diag_env(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_happens_once_and_never_for_a_replaced_or_closed_player() {
+        let first = begin_reveal();
+        let second = begin_reveal();
+        assert!(!claim_reveal(first), "a replaced player stays hidden");
+        assert!(claim_reveal(second));
+        assert!(
+            !claim_reveal(second),
+            "page load and fallback reveal only once"
+        );
+
+        let third = begin_reveal();
+        cancel_reveal();
+        assert!(!claim_reveal(third), "a closed player is never revealed");
+        let fourth = begin_reveal();
+        assert!(claim_reveal(fourth));
+    }
 
     #[test]
     fn frame_rect_insets() {
