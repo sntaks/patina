@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { getSeason, img, type ContinueEntry, type Season, type SeasonSummary } from "$lib/api";
   import { play } from "$lib/browse";
+  import { gridNav } from "$lib/focus";
   import { formatRuntime } from "$lib/format";
   import { errorMessage } from "$lib/stores/toast.svelte";
 
@@ -8,7 +10,19 @@
     id,
     seasons,
     resume,
-  }: { id: number; seasons: SeasonSummary[]; resume: ContinueEntry | undefined } = $props();
+    current = null,
+    onpick,
+    compact = false,
+  }: {
+    id: number;
+    seasons: SeasonSummary[];
+    resume: ContinueEntry | undefined;
+    /** The episode playing now: opens on its season and marks it. */
+    current?: { season: number; episode: number } | null;
+    /** Replaces the default `play()` navigation when given. */
+    onpick?: (season: number, episode: number) => void;
+    compact?: boolean;
+  } = $props();
 
   // Real seasons first, Specials (season 0) last.
   const ordered = $derived([
@@ -18,11 +32,11 @@
 
   // Chosen once per mount: the modal remounts this list for every title.
   // svelte-ignore state_referenced_locally
-  let current = $state(
-    resume?.season != null && ordered.some((s) => s.number === resume.season)
-      ? resume.season
-      : (ordered[0]?.number ?? 1),
-  );
+  let shown = $state(initialSeason(current?.season ?? resume?.season));
+
+  function initialSeason(want: number | null | undefined): number {
+    return want != null && ordered.some((s) => s.number === want) ? want : (ordered[0]?.number ?? 1);
+  }
   let season = $state<Season | null>(null);
   let error = $state<string | null>(null);
   let run = 0;
@@ -40,16 +54,35 @@
   }
 
   $effect(() => {
-    void load(current);
+    void load(shown);
   });
 
   const isResume = (n: number, ep: number) => resume?.season === n && resume?.episode === ep;
+  const isCurrent = (n: number, ep: number) => current?.season === n && current?.episode === ep;
+
+  let list = $state<HTMLElement>();
+  let revealed = false;
+  // Once, when the playing episode's season first renders: bring it into view and focus it.
+  $effect(() => {
+    if (revealed || !season || !current || season.number !== current.season) return;
+    revealed = true;
+    void tick().then(() => {
+      const el = list?.querySelector<HTMLElement>('[aria-current="true"]');
+      el?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: "center" });
+    });
+  });
+
+  function pick(n: number, ep: number) {
+    if (onpick) onpick(n, ep);
+    else play("tv", id, n, ep);
+  }
 </script>
 
-<section class="eps">
+<section class="eps" class:compact bind:this={list}>
   <div class="top">
     <h3>Episodes</h3>
-    <select aria-label="Season" bind:value={current}>
+    <select aria-label="Season" bind:value={shown}>
       {#each ordered as s (s.number)}
         <option value={s.number}>{s.number === 0 ? "Specials" : `Season ${s.number}`}</option>
       {/each}
@@ -59,7 +92,7 @@
   {#if error}
     <div class="err" role="alert">
       <p>{error}</p>
-      <button class="btn btn-quiet" onclick={() => load(current)}>Retry</button>
+      <button class="btn btn-quiet" onclick={() => load(shown)}>Retry</button>
     </div>
   {:else if !season}
     {#each { length: 4 } as _, i (i)}
@@ -71,29 +104,36 @@
       </div>
     {/each}
   {:else}
-    {#each season.episodes as ep (ep.number)}
-      <button
-        class="ep"
-        aria-label="Play episode {ep.number}: {ep.name}"
-        aria-describedby={ep.overview ? `ep-${season.number}-${ep.number}` : undefined}
-        onclick={() => play("tv", id, season!.number, ep.number)}
-      >
-        <span class="n">{ep.number}</span>
-        {#if ep.still}
-          <img src={img("w300", ep.still)} alt="" loading="lazy" decoding="async" />
-        {:else}
-          <span class="still"></span>
-        {/if}
-        <div class="txt">
-          <b>
-            {ep.name}
-            {#if isResume(season.number, ep.number)}<span class="mark">Continue</span>{/if}
-          </b>
-          {#if ep.overview}<small id="ep-{season.number}-{ep.number}">{ep.overview}</small>{/if}
+    <div use:gridNav>
+      {#each season.episodes as ep (ep.number)}
+        <div>
+          <button
+            class="ep"
+            data-nav
+            aria-label="Play episode {ep.number}: {ep.name}"
+            aria-describedby={ep.overview ? `ep-${season.number}-${ep.number}` : undefined}
+            aria-current={isCurrent(season.number, ep.number) ? "true" : undefined}
+            onclick={() => pick(season!.number, ep.number)}
+          >
+            <span class="n">{ep.number}</span>
+            {#if ep.still}
+              <img src={img("w300", ep.still)} alt="" loading="lazy" decoding="async" />
+            {:else}
+              <span class="still"></span>
+            {/if}
+            <div class="txt">
+              <b>
+                {ep.name}
+                {#if isCurrent(season.number, ep.number)}<span class="mark">Now playing</span>
+                {:else if isResume(season.number, ep.number)}<span class="mark">Continue</span>{/if}
+              </b>
+              {#if ep.overview}<small id="ep-{season.number}-{ep.number}">{ep.overview}</small>{/if}
+            </div>
+            <span class="rt">{ep.runtime ? formatRuntime(ep.runtime) : ""}</span>
+          </button>
         </div>
-        <span class="rt">{ep.runtime ? formatRuntime(ep.runtime) : ""}</span>
-      </button>
-    {/each}
+      {/each}
+    </div>
   {/if}
 </section>
 
@@ -135,6 +175,31 @@
   }
   button.ep:hover {
     background: var(--raise);
+  }
+  button.ep[aria-current="true"] {
+    background: var(--accent-wash);
+  }
+  .compact {
+    padding: 0 var(--s3) var(--s4);
+  }
+  .compact .ep {
+    grid-template-columns: 20px 112px 1fr;
+    gap: var(--s3);
+    padding: var(--s3) var(--s2);
+  }
+  .compact .n {
+    font-size: var(--fs-md);
+  }
+  .compact img,
+  .compact .still {
+    width: 112px;
+  }
+  .compact .rt,
+  .compact .skel > :last-child {
+    display: none;
+  }
+  .compact h3 {
+    font-size: var(--fs-md);
   }
   .n {
     color: var(--muted);

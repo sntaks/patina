@@ -13,7 +13,7 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { page } from "$app/state";
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import {
@@ -37,12 +37,14 @@
     type Settings,
   } from "$lib/api";
   import { errorMessage, toastError } from "$lib/stores/toast.svelte";
+  import EpisodePanel from "$lib/components/EpisodePanel.svelte";
   import Icon from "$lib/components/Icon.svelte";
   import NextCountdown from "$lib/components/NextCountdown.svelte";
   import PlayerBar from "$lib/components/PlayerBar.svelte";
 
   const BAR_H = 48;
   const STRIP_H = 96;
+  const PANEL_W = 420;
   /** The fallback countdown starts this long before the listed runtime ends. */
   const FALLBACK_LEAD_S = 120;
 
@@ -76,11 +78,22 @@
   let openError = $state<string | null>(null);
   let barHidden = $state(false);
   let countdown = $state(false);
+  let panelOpen = $state(false);
   let width = $state(typeof window === "undefined" ? 0 : window.innerWidth);
 
   const title = $derived(details?.card.title ?? "");
   const label = $derived(target?.season != null && target.episode != null ? epLabel(target.season, target.episode) : null);
-  const inset = $derived<Inset>({ top: barHidden ? 0 : BAR_H, bottom: countdown ? STRIP_H : 0, css_width: width });
+  const current = $derived(
+    target?.season != null && target.episode != null ? { season: target.season, episode: target.episode } : null,
+  );
+  /** Episodes panel availability: null for movies, so the bar hides its button. */
+  const canPickEpisode = $derived(target?.media === "tv" && (details?.seasons.length ?? 0) > 0);
+  const inset = $derived<Inset>({
+    top: barHidden ? 0 : BAR_H,
+    bottom: countdown ? STRIP_H : 0,
+    right: panelOpen ? PANEL_W : 0,
+    css_width: width,
+  });
 
   // Back returns to the page that started playback; a direct load (or one
   // reached only via next-episode replaces) falls back to Home.
@@ -106,6 +119,27 @@
   function goNext() {
     if (!target || !next) return;
     void goto(`/watch/tv/${target.id}/${next[0]}/${next[1]}`, { replaceState: true });
+  }
+
+  function pickEpisode(season: number, episode: number) {
+    panelOpen = false;
+    if (!target || (season === target.season && episode === target.episode)) return;
+    void goto(`/watch/tv/${target.id}/${season}/${episode}`, { replaceState: true });
+  }
+
+  let panelEl = $state<HTMLElement>();
+
+  /** Keyboard focus inside the panel goes back to the Episodes toggle when it closes. */
+  function closePanel() {
+    const hadFocus = panelEl?.contains(document.activeElement) ?? false;
+    panelOpen = false;
+    if (hadFocus) void tick().then(() => document.getElementById("episodes-toggle")?.focus());
+  }
+
+  /** Esc closes the episodes panel before it leaves the player. */
+  function escape() {
+    if (panelOpen) closePanel();
+    else leave();
   }
 
   /** Swapped per session so the bar, the countdown and the provider select act on the live one. */
@@ -184,7 +218,8 @@
       clearFallback();
       const req = request();
       try {
-        await serial(() => playerOpen(req, { top: BAR_H, bottom: 0, css_width: width }));
+        const right = panelOpen ? PANEL_W : 0;
+        await serial(() => playerOpen(req, { top: BAR_H, bottom: 0, right, css_width: width }));
       } catch (e) {
         if (alive) openError = errorMessage(e);
         return;
@@ -306,7 +341,7 @@
   function onKey(e: KeyboardEvent) {
     if (e.key !== "Escape" || e.defaultPrevented) return;
     if (document.activeElement instanceof HTMLSelectElement) return;
-    leave();
+    escape();
   }
 </script>
 
@@ -314,7 +349,7 @@
 
 <svelte:head><title>{title ? `${title} · Patina` : "Patina"}</title></svelte:head>
 
-<main class="watch">
+<main class="watch" style:padding-right={panelOpen ? `${PANEL_W}px` : undefined}>
   {#if details?.card.backdrop}
     <img class="backdrop" src={img("w1280", details.card.backdrop)} alt="" />
   {/if}
@@ -334,6 +369,17 @@
         {#if next}
           <button class="btn btn-play" type="button" onclick={goNext}><Icon name="play" />Next episode</button>
         {/if}
+        {#if canPickEpisode}
+          <button
+            id="episodes-toggle"
+            class="btn btn-quiet"
+            type="button"
+            aria-expanded={panelOpen}
+            onclick={() => (panelOpen = !panelOpen)}
+          >
+            <Icon name="episodes" />Episodes
+          </button>
+        {/if}
         <button class="btn btn-quiet" type="button" onclick={leave}><Icon name="back" />Back</button>
       </div>
     </div>
@@ -346,7 +392,10 @@
       hasNext={next !== null}
       armed={opened && !countdown}
       bind:hidden={barHidden}
+      episodesOpen={canPickEpisode ? panelOpen : null}
       onback={leave}
+      onesc={escape}
+      onepisodes={() => (panelOpen = !panelOpen)}
       onprovider={(key) => session?.switchProvider(key)}
       onnext={goNext}
       onexternal={() => session?.toExternal()}
@@ -368,6 +417,21 @@
         oncancel={() => session?.cancelCountdown()}
       />
     {/if}
+  {/if}
+
+  {#if panelOpen && canPickEpisode && details && target && (mode === "embedded" || mode === "external")}
+    <EpisodePanel
+      id={target.id}
+      {title}
+      seasons={details.seasons}
+      {current}
+      top={mode === "embedded" ? BAR_H : 0}
+      bottom={mode === "embedded" && countdown ? STRIP_H : 0}
+      width={PANEL_W}
+      onpick={pickEpisode}
+      onclose={closePanel}
+      bind:el={panelEl}
+    />
   {/if}
 </main>
 

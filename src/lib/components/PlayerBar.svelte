@@ -15,7 +15,10 @@
     hasNext,
     armed,
     hidden = $bindable(false),
+    episodesOpen = null,
     onback,
+    onesc = onback,
+    onepisodes,
     onprovider,
     onnext,
     onexternal,
@@ -29,7 +32,12 @@
     /** Auto-hide runs only while the embedded player is open. */
     armed: boolean;
     hidden?: boolean;
+    /** null hides the Episodes button (movies). */
+    episodesOpen?: boolean | null;
     onback: () => void;
+    /** Esc pressed inside the player; defaults to `onback`. */
+    onesc?: () => void;
+    onepisodes?: () => void;
     onprovider: (key: string) => void;
     onnext: () => void;
     onexternal: () => void;
@@ -39,7 +47,7 @@
   let pointerInside = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const holdOpen = $derived(!armed || selectFocused || pointerInside);
+  const holdOpen = $derived(!armed || selectFocused || pointerInside || episodesOpen === true);
 
   function schedule() {
     clearTimeout(timer);
@@ -68,7 +76,7 @@
   onMount(() => {
     const unlisten = onPlayerEvent((e) => {
       if (e.patina === "active") activity();
-      else if (e.patina === "esc") onback();
+      else if (e.patina === "esc") onesc();
     });
     return () => void unlisten.then((u) => u());
   });
@@ -96,6 +104,18 @@
           <option value={key}>{providerLabel(key)}</option>
         {/each}
       </select>
+    {/if}
+    {#if episodesOpen !== null}
+      <button
+        id="episodes-toggle"
+        class="ext"
+        class:on={episodesOpen}
+        type="button"
+        aria-expanded={episodesOpen}
+        onclick={onepisodes}
+      >
+        <Icon name="episodes" /><span>Episodes</span>
+      </button>
     {/if}
     {#if hasNext}
       <button class="next" type="button" onclick={onnext}>Next episode</button>
@@ -189,6 +209,10 @@
   }
   .ext:hover {
     background: var(--raise-hi);
+  }
+  .ext.on {
+    background: var(--accent-wash);
+    color: var(--accent-hi);
   }
   .ext :global(svg) {
     width: 16px;
