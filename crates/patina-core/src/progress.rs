@@ -57,10 +57,16 @@ pub fn pct(p: &Progress) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(0.0, 100.0) }
 }
 
-/// True within the last second of anything longer than a minute (no provider
-/// sends an explicit `ended`).
+/// Anything a minute or shorter is a pre-roll ad or a teaser, not the title.
+const MIN_FEATURE_SECS: f64 = 60.0;
+
+pub fn is_feature(p: &Progress) -> bool {
+    p.duration > MIN_FEATURE_SECS
+}
+
+/// True within the last second of the title (no provider sends an explicit `ended`).
 pub fn is_ended(p: &Progress) -> bool {
-    p.duration > 60.0 && p.current >= p.duration - 1.0
+    is_feature(p) && p.current >= p.duration - 1.0
 }
 
 #[cfg(test)]

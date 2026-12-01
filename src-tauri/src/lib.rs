@@ -38,8 +38,9 @@ async fn player_open(
     let url = embed_url(p, &req)?;
     session.clear();
     content_filter::acquire(&app).await;
-    player::open(&app, url.clone(), allowlist_for(p), inset)?;
-    session.start(req.media, req.tmdb_id);
+    let allow = allowlist_for(p);
+    player::open(&app, url.clone(), allow.clone(), inset)?;
+    session.start(req.media, req.tmdb_id, allow);
     Ok(url)
 }
 
@@ -85,8 +86,16 @@ fn player_event(
         }
         return;
     }
+    let origin = payload["origin"].as_str().unwrap_or_default();
+    if !session.origin_allowed(origin) {
+        tracing::debug!(
+            origin = %origin.chars().take(100).collect::<String>(),
+            "player event from a foreign origin dropped"
+        );
+        return;
+    }
     let text = payload.to_string();
-    if !throttle.allow_provider(player::provider_bucket(&payload), text.len(), now) {
+    if !throttle.allow_provider(text.len(), now) {
         return;
     }
     tracing::debug!(payload = %text.chars().take(300).collect::<String>(), "player event");
@@ -191,8 +200,6 @@ async fn refresh_filter(
         })
     })
     .await;
-    // Reaching here means conversion did not abort the process.
-    patina_core::adblock::clear_marker(&lists_dir);
     match rules {
         Ok(Ok((json, count))) => {
             tracing::info!(
@@ -205,6 +212,9 @@ async fn refresh_filter(
         Ok(Err(e)) => tracing::warn!(error = %e, "adblock: conversion failed"),
         Err(e) => tracing::warn!(error = %e, "adblock: conversion task failed"),
     }
+    // Reaching here means neither the conversion nor WebKit's native compile
+    // aborted the process.
+    patina_core::adblock::clear_marker(&lists_dir);
 }
 
 const RESPONSE_CACHE_MAX: u64 = 50 * 1024 * 1024;
