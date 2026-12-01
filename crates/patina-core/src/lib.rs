@@ -1,4 +1,5 @@
 pub mod adblock;
+mod atomic;
 pub mod cache;
 pub mod episodes;
 pub mod error;

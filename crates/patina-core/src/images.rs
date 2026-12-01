@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::error::AppError;
@@ -7,8 +6,6 @@ use crate::error::AppError;
 const SIZES: [&str; 5] = ["w300", "w342", "w500", "w780", "w1280"];
 const EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "svg", "webp"];
 const IMAGE_BASE: &str = "https://image.tmdb.org/t/p";
-
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn valid_name(name: &str) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else {
@@ -18,7 +15,7 @@ fn valid_name(name: &str) -> bool {
         && stem
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        && EXTENSIONS.contains(&ext)
+        && EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
 }
 
 fn split(size: &str, path: &str) -> Result<(String, String), AppError> {
@@ -52,30 +49,11 @@ pub fn content_type(path: &str) -> &'static str {
     }
 }
 
-/// Writes `bytes` to `file` via a unique temp file and a rename, so readers
-/// never see a partial file.
 pub(crate) async fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    let storage = |e: std::io::Error| AppError::Storage(e.to_string());
-    let dir = file.parent().expect("resolved path has a parent");
-    let name = file
-        .file_name()
-        .expect("resolved path has a file name")
-        .to_string_lossy();
-    tokio::fs::create_dir_all(dir).await.map_err(storage)?;
-    let tmp = dir.join(format!(
-        "{name}.tmp-{}-{}",
-        std::process::id(),
-        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    if let Err(e) = tokio::fs::write(&tmp, bytes).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(storage(e));
-    }
-    if let Err(e) = tokio::fs::rename(&tmp, file).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(storage(e));
-    }
-    Ok(())
+    let (file, bytes) = (file.to_owned(), bytes.to_owned());
+    tokio::task::spawn_blocking(move || crate::atomic::write_atomic_sync(&file, &bytes))
+        .await
+        .map_err(|e| AppError::Storage(e.to_string()))?
 }
 
 pub struct ImageCache {
@@ -94,13 +72,13 @@ impl ImageCache {
     }
 
     pub async fn get(&self, size: &str, path: &str) -> Result<Vec<u8>, AppError> {
-        let file = resolve(&self.root, size, path)?;
+        let (size, name) = split(size, path)?;
+        let file = self.root.join(&size).join(&name);
         match tokio::fs::read(&file).await {
             Ok(bytes) => return Ok(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(AppError::Storage(e.to_string())),
         }
-        let (_, name) = split(size, path)?;
         let net = |e: reqwest::Error| AppError::Network(e.without_url().to_string());
         let resp = self
             .http
@@ -123,13 +101,18 @@ impl ImageCache {
 pub fn evict_images(root: &Path, max_bytes: u64) -> Result<u64, AppError> {
     let storage = |e: std::io::Error| AppError::Storage(e.to_string());
     let mut files = Vec::new();
-    for size_dir in std::fs::read_dir(root).map_err(storage)?.flatten() {
+    let size_dirs = match std::fs::read_dir(root) {
+        Ok(dirs) => dirs,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(storage(e)),
+    };
+    for size_dir in size_dirs.flatten() {
         let Ok(entries) = std::fs::read_dir(size_dir.path()) else {
             continue;
         };
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_file() {
+            if meta.is_file() && !entry.file_name().to_string_lossy().contains(".tmp-") {
                 let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
                 files.push((mtime, meta.len(), entry.path()));
             }
