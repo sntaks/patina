@@ -222,6 +222,10 @@ export const onPlayerProgress = (
 ): Promise<UnlistenFn> =>
   listen<PlayerProgress>("player:progress", (e) => cb(e.payload));
 
+/** Fires once per opened player, when Rust reveals it after the provider page has loaded. */
+export const onPlayerReady = (cb: () => void): Promise<UnlistenFn> =>
+  listen("player:ready", () => cb());
+
 /** Fires once per player session, when playback reaches the last second. */
 export const onPlayerEnded = (cb: () => void): Promise<UnlistenFn> =>
   listen("player:ended", () => cb());

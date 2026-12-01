@@ -24,6 +24,7 @@
     img,
     nextEpisode,
     onPlayerEnded,
+    onPlayerReady,
     onPlayerProgress,
     openExternal,
     playerBounds,
@@ -75,6 +76,8 @@
   let next = $state<[number, number] | null>(null);
   let nextName = $state<string | null>(null);
   let opened = $state(false);
+  /** The player is hidden until its provider page has loaded; Rust says when it shows. */
+  let ready = $state(false);
   let openError = $state<string | null>(null);
   let barHidden = $state(false);
   let countdown = $state(false);
@@ -189,6 +192,7 @@
     next = null;
     nextName = null;
     opened = false;
+    ready = false;
     openError = null;
     countdown = false;
 
@@ -223,6 +227,7 @@
     async function openEmbedded() {
       const seq = ++openSeq;
       opened = false;
+      ready = false;
       openError = null;
       seenProgress = false;
       countdownDone = false;
@@ -257,6 +262,9 @@
         seenProgress = true;
         clearFallback();
       }),
+      onPlayerReady(() => {
+        if (alive()) ready = true;
+      }),
       onPlayerEnded(() => {
         ended = true;
         showCountdown();
@@ -275,6 +283,7 @@
         clearFallback();
         countdown = false;
         opened = false;
+        ready = false;
         mode = "external";
         externalChosen = true;
         void closePlayer();
@@ -352,6 +361,7 @@
       for (const l of listeners) void l.then((u) => u());
       session = null;
       opened = false;
+      ready = false;
       countdown = false;
       void closePlayer();
     };
@@ -409,7 +419,7 @@
       providers={settings?.provider_order ?? []}
       {provider}
       hasNext={next !== null}
-      armed={opened && !countdown}
+      armed={ready && !countdown}
       bind:hidden={barHidden}
       episodesOpen={canPickEpisode ? panelOpen : null}
       onback={leave}
@@ -423,7 +433,7 @@
       {#if openError}
         <p>{openError}</p>
         <p class="hint">Try another provider from the bar above.</p>
-      {:else if !opened}
+      {:else if !ready}
         <p>Loading the player…</p>
       {/if}
     </div>
