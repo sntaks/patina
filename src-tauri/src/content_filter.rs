@@ -68,10 +68,14 @@ pub async fn acquire<R: Runtime>(app: &AppHandle<R>) -> bool {
         return true;
     }
     let rx = load_or_compile(app, None);
-    matches!(
+    let ready = matches!(
         tokio::time::timeout(std::time::Duration::from_secs(2), rx).await,
         Ok(Ok(true))
-    )
+    );
+    if !ready {
+        tracing::warn!("content filter not ready; player opens unfiltered");
+    }
+    ready
 }
 
 #[cfg(not(target_os = "linux"))]
