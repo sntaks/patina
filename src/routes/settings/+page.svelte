@@ -24,7 +24,7 @@
   let confirming = $state(false);
   let disconnecting = $state(false);
 
-  let saved = $state<"playback" | null>(null);
+  let saved = $state<"playback" | "token" | null>(null);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
   let clearing = $state(false);
@@ -53,6 +53,12 @@
   let confirmed: Settings | null = null;
   let queue: Promise<void> = Promise.resolve();
 
+  function flashSaved(section: "playback" | "token") {
+    saved = section;
+    clearTimeout(savedTimer);
+    savedTimer = setTimeout(() => (saved = null), 1500);
+  }
+
   function save(patch: Partial<Settings>, section: "playback") {
     if (!settings) return;
     settings = { ...settings, ...patch };
@@ -62,9 +68,7 @@
       try {
         await settingsSet(next);
         confirmed = next;
-        saved = section;
-        clearTimeout(savedTimer);
-        savedTimer = setTimeout(() => (saved = null), 1500);
+        flashSaved(section);
       } catch (e) {
         // Roll back only the fields this save changed, and only if nothing newer touched them.
         const cur = settings as Settings;
@@ -93,6 +97,7 @@
       await tokenSet(token);
       token = "";
       connected = true;
+      flashSaved("token");
     } catch (err) {
       tokenError = tokenErrorMessage(err);
     } finally {
@@ -130,7 +135,10 @@
   <h1 class="title">Settings</h1>
 
   <section aria-labelledby="h-tmdb">
-    <div class="head"><h2 id="h-tmdb">TMDB</h2></div>
+    <div class="head">
+      <h2 id="h-tmdb">TMDB</h2>
+      <span class="saved" class:show={saved === "token"} role="status">{saved === "token" ? "Saved" : ""}</span>
+    </div>
     <p class="status">
       <span class="dot" class:on={connected === true} aria-hidden="true"></span>
       {connected === null ? "Checking…" : connected ? "Connected" : "Not connected"}

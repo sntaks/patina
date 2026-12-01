@@ -11,9 +11,10 @@
 
   let { children } = $props();
 
-  const bare = $derived(page.url.pathname.startsWith("/onboarding") || page.url.pathname.startsWith("/watch"));
+  const watching = $derived(page.url.pathname.startsWith("/watch"));
+  const bare = $derived(page.url.pathname.startsWith("/onboarding") || watching);
 
-  // Hold the app until the token check resolves, so Home never flashes before onboarding.
+  // Hold the app until the token check resolves, so Home never flashes before onboarding. /watch has its own error path.
   let ready = $state(false);
   let locked = $state(false);
   let checking = $state(false);
@@ -37,12 +38,12 @@
   onMount(checkToken);
 </script>
 
-{#if ready && locked}
+{#if ready && locked && !watching}
   <main class="locked">
     <p>Your keyring is locked. Unlock it to use your saved TMDB token.</p>
     <button class="btn btn-play" onclick={checkToken} disabled={checking}>Try again</button>
   </main>
-{:else if ready}
+{:else if ready || watching}
   {#if !bare}
     <Nav />
   {/if}

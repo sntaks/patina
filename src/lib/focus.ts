@@ -146,13 +146,15 @@ export const railsGroup: Action<HTMLElement> = (box) => {
     const cell = cellOf(row, e.target);
     const col = primaries(row).findIndex((el) => cell?.contains(el));
     if (at < 0 || col < 0) return;
-    e.preventDefault();
 
     if (e.key === "ArrowUp" && at === 0) {
       const play = [...document.querySelectorAll<HTMLElement>("[data-hero-play]")].find((b) => !b.closest("[inert]"));
-      if (play) go(play);
+      if (!play) return;
+      e.preventDefault();
+      go(play);
       return;
     }
+    e.preventDefault();
     const target = rows[at + (e.key === "ArrowDown" ? 1 : -1)];
     if (!target) return;
     const items = primaries(target);

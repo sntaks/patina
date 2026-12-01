@@ -20,9 +20,11 @@
   }
 
   // Initial load, and again when the details modal closes (items may have been removed there).
+  let hadTitle: boolean | undefined;
   $effect(() => {
-    void page.url.searchParams.has("title");
-    load();
+    const hasTitle = page.url.searchParams.has("title");
+    if (hadTitle === undefined || (hadTitle && !hasTitle)) load();
+    hadTitle = hasTitle;
   });
 
   onMount(() => {
