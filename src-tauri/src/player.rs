@@ -3,7 +3,7 @@
 //! (see `patina_core::guard`); `on_new_window` denies every popup.
 
 use patina_core::error::AppError;
-use patina_core::guard::navigation_allowed;
+use patina_core::guard::{host_allowed, navigation_allowed};
 use patina_core::model::MediaKind;
 use patina_core::progress::{self, Progress, ProgressEvent};
 use serde::Deserialize;
@@ -75,9 +75,10 @@ const INIT_SCRIPT: &str = r#"
     const ev = data && data.data && data.data.event;
     if (!(type === 'PLAYER_EVENT' && ev && ev !== 'timeupdate')) {
       const key = String(type).slice(0, 40) + ':' + String(ev || '').slice(0, 40);
-      if (!lastByType.has(key) && lastByType.size >= MAX_TYPES) lastByType.clear();
       const now = Date.now();
       if (now - (lastByType.get(key) || 0) < 1000) return;
+      lastByType.delete(key);
+      if (lastByType.size >= MAX_TYPES) lastByType.delete(lastByType.keys().next().value);
       lastByType.set(key, now);
     }
     try { send({ origin: e.origin, data: JSON.parse(JSON.stringify(data)) }); } catch (_) {}
@@ -316,18 +317,30 @@ impl Control {
 
 /// Largest provider payload accepted, serialised (bytes).
 pub const MAX_PROVIDER_PAYLOAD: usize = 4096;
-/// Minimum gap between accepted provider payloads, per bucket.
-const PROVIDER_INTERVAL: Duration = Duration::from_millis(200);
-/// Play/pause/seek state changes get their own, shorter bucket so progress
-/// ticks can't crowd them out.
-const STATE_INTERVAL: Duration = Duration::from_millis(50);
+/// Provider payloads share one token bucket. The page labels its own
+/// messages, so no label may buy a faster lane: a burst of state changes
+/// (play, seek, pause) passes, sustained traffic is held to the refill rate.
+const PROVIDER_BURST: f64 = 10.0;
+const PROVIDER_REFILL: Duration = Duration::from_millis(100);
 
-/// Throttle bucket for a provider payload: state changes vs everything else.
-pub fn provider_bucket(payload: &serde_json::Value) -> &'static str {
-    let data = &payload["data"];
-    match (data["type"].as_str(), data["data"]["event"].as_str()) {
-        (Some("PLAYER_EVENT"), Some(ev)) if ev != "timeupdate" => "state",
-        _ => "provider",
+#[derive(Default)]
+struct Bucket {
+    tokens: f64,
+    at: Option<Instant>,
+}
+
+impl Bucket {
+    fn take(&mut self, now: Instant) -> bool {
+        let tokens = match self.at {
+            None => PROVIDER_BURST,
+            Some(t) => (self.tokens
+                + now.saturating_duration_since(t).as_secs_f64() / PROVIDER_REFILL.as_secs_f64())
+            .min(PROVIDER_BURST),
+        };
+        self.at = Some(now);
+        let allowed = tokens >= 1.0;
+        self.tokens = if allowed { tokens - 1.0 } else { tokens };
+        allowed
     }
 }
 
@@ -336,6 +349,7 @@ pub fn provider_bucket(payload: &serde_json::Value) -> &'static str {
 #[derive(Default)]
 pub struct Throttle {
     last: Mutex<HashMap<&'static str, Instant>>,
+    provider: Mutex<Bucket>,
 }
 
 impl Throttle {
@@ -361,13 +375,13 @@ impl Throttle {
         self.allow_key(key, c.min_interval(), now)
     }
 
-    pub fn allow_provider(&self, bucket: &'static str, payload_len: usize, now: Instant) -> bool {
-        let gap = if bucket == "state" {
-            STATE_INTERVAL
-        } else {
-            PROVIDER_INTERVAL
-        };
-        payload_len <= MAX_PROVIDER_PAYLOAD && self.allow_key(bucket, gap, now)
+    pub fn allow_provider(&self, payload_len: usize, now: Instant) -> bool {
+        payload_len <= MAX_PROVIDER_PAYLOAD
+            && self
+                .provider
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(now)
     }
 }
 
@@ -429,6 +443,8 @@ pub struct Session {
 struct Playing {
     media: MediaKind,
     id: u64,
+    /// The provider's hosts: only messages from these origins are trusted.
+    allow: Vec<String>,
     ended_sent: bool,
     last_saved: Option<Instant>,
     /// Last percentage seen this session, for pauses that carry no times.
@@ -451,10 +467,11 @@ impl Session {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn start(&self, media: MediaKind, id: u64) {
+    pub fn start(&self, media: MediaKind, id: u64, allow: Vec<String>) {
         *self.lock() = Some(Playing {
             media,
             id,
+            allow,
             ended_sent: false,
             last_saved: None,
             last_pct: None,
@@ -465,17 +482,32 @@ impl Session {
         *self.lock() = None;
     }
 
+    /// Whether a message's origin is one of the playing provider's https hosts,
+    /// so ad frames inside the embed cannot post fake progress.
+    pub fn origin_allowed(&self, origin: &str) -> bool {
+        let guard = self.lock();
+        let Some(s) = guard.as_ref() else {
+            return false;
+        };
+        url::Url::parse(origin).is_ok_and(|u| {
+            u.scheme() == "https" && u.host_str().is_some_and(|h| host_allowed(h, &s.allow))
+        })
+    }
+
     /// `None` when no player session is open.
     pub fn on_progress(&self, p: &Progress, now: Instant) -> Option<Step> {
         let mut guard = self.lock();
         let s = guard.as_mut()?;
-        s.last_pct = Some(progress::pct(p));
+        let feature = progress::is_feature(p);
+        if feature {
+            s.last_pct = Some(progress::pct(p));
+        }
         let ended = progress::is_ended(p) && !s.ended_sent;
         s.ended_sent |= ended;
         let due = s
             .last_saved
             .is_none_or(|t| now.duration_since(t) >= PERSIST_INTERVAL);
-        let persist = due || ended || p.event == ProgressEvent::Pause;
+        let persist = feature && (due || ended || p.event == ProgressEvent::Pause);
         if persist {
             s.last_saved = Some(now);
         }
@@ -596,7 +628,7 @@ mod tests {
             s.on_progress(&tick(ProgressEvent::TimeUpdate, 1.0), now),
             None
         );
-        s.start(MediaKind::Tv, 1399);
+        s.start(MediaKind::Tv, 1399, vec![]);
         let at = |secs: u64| now + Duration::from_secs(secs);
         let step = s
             .on_progress(&tick(ProgressEvent::TimeUpdate, 1.0), at(0))
@@ -631,7 +663,7 @@ mod tests {
                 .unwrap()
                 .ended
         );
-        s.start(MediaKind::Tv, 1399);
+        s.start(MediaKind::Tv, 1399, vec![]);
         assert!(
             s.on_progress(&tick(ProgressEvent::TimeUpdate, 2999.5), at(24))
                 .unwrap()
@@ -649,11 +681,11 @@ mod tests {
         let s = Session::default();
         let now = Instant::now();
         assert_eq!(s.on_bare_pause(now), None);
-        s.start(MediaKind::Movie, 603);
+        s.start(MediaKind::Movie, 603, vec![]);
         assert_eq!(s.on_bare_pause(now), None);
         s.on_progress(&tick(ProgressEvent::TimeUpdate, 300.0), now);
         assert_eq!(s.on_bare_pause(now), Some((MediaKind::Movie, 603, 10.0)));
-        s.start(MediaKind::Movie, 603);
+        s.start(MediaKind::Movie, 603, vec![]);
         assert_eq!(s.on_bare_pause(now), None);
     }
 
@@ -679,25 +711,54 @@ mod tests {
     fn oversized_provider_payload_dropped() {
         let t = Throttle::default();
         let now = Instant::now();
-        assert!(!t.allow_provider("provider", MAX_PROVIDER_PAYLOAD + 1, now));
-        assert!(t.allow_provider("provider", 100, now));
-        assert!(!t.allow_provider("provider", 100, now + Duration::from_millis(50)));
+        assert!(!t.allow_provider(MAX_PROVIDER_PAYLOAD + 1, now));
+        assert!(t.allow_provider(100, now));
     }
 
     #[test]
-    fn state_events_not_crowded_out_by_progress() {
+    fn provider_burst_passes_then_refills_slowly() {
         let t = Throttle::default();
         let now = Instant::now();
-        let tick =
-            serde_json::json!({"data": {"type": "PLAYER_EVENT", "data": {"event": "timeupdate"}}});
-        let pause =
-            serde_json::json!({"data": {"type": "PLAYER_EVENT", "data": {"event": "pause"}}});
-        assert!(t.allow_provider(provider_bucket(&tick), 100, now));
-        assert!(t.allow_provider(
-            provider_bucket(&pause),
-            100,
-            now + Duration::from_millis(10)
-        ));
+        for _ in 0..PROVIDER_BURST as usize {
+            assert!(t.allow_provider(100, now));
+        }
+        assert!(!t.allow_provider(100, now));
+        assert!(!t.allow_provider(100, now + Duration::from_millis(50)));
+        assert!(t.allow_provider(100, now + PROVIDER_REFILL));
+        assert!(!t.allow_provider(100, now + PROVIDER_REFILL));
+    }
+
+    #[test]
+    fn only_provider_origins_trusted() {
+        let s = Session::default();
+        assert!(!s.origin_allowed("https://vixsrc.to"));
+        s.start(MediaKind::Movie, 603, vec!["vixsrc.to".into()]);
+        assert!(s.origin_allowed("https://vixsrc.to"));
+        assert!(s.origin_allowed("https://cdn.vixsrc.to"));
+        assert!(!s.origin_allowed("http://vixsrc.to"));
+        assert!(!s.origin_allowed("https://ads.example"));
+        assert!(!s.origin_allowed("https://vixsrc.to.evil.example"));
+        assert!(!s.origin_allowed("null"));
+        assert!(!s.origin_allowed(""));
+    }
+
+    #[test]
+    fn pre_roll_progress_is_not_saved() {
+        let s = Session::default();
+        let now = Instant::now();
+        s.start(MediaKind::Movie, 603, vec![]);
+        let ad = Progress {
+            event: ProgressEvent::Pause,
+            current: 10.0,
+            duration: 30.0,
+        };
+        assert!(!s.on_progress(&ad, now).unwrap().persist);
+        assert_eq!(s.on_bare_pause(now), None);
+        assert!(
+            s.on_progress(&tick(ProgressEvent::TimeUpdate, 1.0), now)
+                .unwrap()
+                .persist
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! WebKit content-blocker JSON. The lists are fetched at runtime and never
 //! committed (GPL / CC-BY-SA).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -188,9 +189,80 @@ pub fn clear_marker(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(MARKER));
 }
 
+/// A domain in ASCII (punycode) form, or `None` when it is not a valid host.
+fn ascii_domain(domain: &str) -> Option<String> {
+    let (negated, name) = match domain.strip_prefix('~') {
+        Some(name) => ("~", name),
+        None => ("", domain),
+    };
+    if name.is_ascii() {
+        return Some(domain.to_owned());
+    }
+    match url::Host::parse(name).ok()? {
+        url::Host::Domain(d) => Some(format!("{negated}{d}")),
+        _ => None,
+    }
+}
+
+fn ascii_domains(list: &str, sep: char) -> Option<String> {
+    let parts: Option<Vec<String>> = list.split(sep).map(ascii_domain).collect();
+    Some(parts?.join(&sep.to_string()))
+}
+
+/// Rewrites the domains of a filter line to punycode so rules for
+/// internationalised sites survive; anything else non-ASCII (selectors,
+/// regexes, text) still drops the line. Covers `a.рф##sel`, `||a.рф^` and
+/// `$domain=a.рф`.
+fn ascii_line(line: &str) -> Option<Cow<'_, str>> {
+    if line.is_ascii() {
+        return Some(Cow::Borrowed(line));
+    }
+    let cosmetic = line.char_indices().find(|&(i, c)| {
+        c == '#' && matches!(line[i + 1..].chars().next(), Some('#' | '@' | '?' | '$'))
+    });
+    let out = if let Some((i, _)) = cosmetic {
+        let (domains, rest) = line.split_at(i);
+        format!("{}{rest}", ascii_domains(domains, ',')?)
+    } else {
+        let (exception, body) = match line.strip_prefix("@@") {
+            Some(body) => ("@@", body),
+            None => ("", line),
+        };
+        let (pattern, options) = match body.rsplit_once('$') {
+            Some((p, o)) => (p, Some(o)),
+            None => (body, None),
+        };
+        let pattern = match pattern.strip_prefix("||") {
+            Some(rest) => {
+                let end = rest
+                    .find(['^', '/', ':', '*', '|', '?'])
+                    .unwrap_or(rest.len());
+                format!("||{}{}", ascii_domain(&rest[..end])?, &rest[end..])
+            }
+            None => pattern.to_owned(),
+        };
+        let options = match options {
+            Some(opts) => {
+                let opts: Option<Vec<String>> = opts
+                    .split(',')
+                    .map(|o| match o.strip_prefix("domain=") {
+                        Some(list) => Some(format!("domain={}", ascii_domains(list, '|')?)),
+                        None => Some(o.to_owned()),
+                    })
+                    .collect();
+                format!("${}", opts?.join(","))
+            }
+            None => String::new(),
+        };
+        format!("{exception}{pattern}{options}")
+    };
+    out.is_ascii().then_some(Cow::Owned(out))
+}
+
 /// Lines the converter would panic on (a panic aborts release builds), or
 /// that it cannot represent anyway. Non-ASCII lines panic in the `$domain=`
-/// IDNA step and are rejected by the converter regardless; a bare `|ws://`
+/// IDNA step and are rejected by the converter regardless (`ascii_line`
+/// rescues the ones whose only non-ASCII part is a domain); a bare `|ws://`
 /// pattern with a negated option hits an `unreachable!`.
 fn convertible(line: &str) -> bool {
     if !line.is_ascii() {
@@ -220,21 +292,26 @@ pub(crate) fn to_content_rules_capped(
     // converter: it emits each one as "hide <selector> everywhere except site",
     // which turned `redtube.com#@#svg` into hiding every svg icon on every page.
     let mut exceptions_by_selector: HashMap<String, Exception> = HashMap::new();
+    let mut unusable_exceptions = 0usize;
     let mut set = FilterSet::new(true);
     for text in list_texts {
         let safe = text
             .lines()
+            .filter_map(ascii_line)
             .filter(|l| convertible(l))
             .filter(|l| {
                 // No `#@#` line ever reaches the converter (see above).
                 if !l.contains("#@#") || l.trim_start().starts_with('!') {
                     return true;
                 }
-                if let Some((scope, selector)) = cosmetic_exception(l) {
-                    exceptions_by_selector
-                        .entry(selector)
-                        .and_modify(|e| e.merge(scope.clone()))
-                        .or_insert(scope);
+                match cosmetic_exception(l) {
+                    Some((scope, selector)) => {
+                        exceptions_by_selector
+                            .entry(selector)
+                            .and_modify(|e| e.merge(scope.clone()))
+                            .or_insert(scope);
+                    }
+                    None => unusable_exceptions += 1,
                 }
                 false
             })
@@ -242,6 +319,10 @@ pub(crate) fn to_content_rules_capped(
             .join("\n");
         set.add_filter_list(safe, ParseOptions::default());
     }
+    tracing::debug!(
+        count = unusable_exceptions,
+        "adblock: cosmetic exceptions with no usable scope dropped"
+    );
     let (mut rules, _) = set
         .into_content_blocking()
         .map_err(|()| AppError::InvalidRequest("filter set not in debug mode".into()))?;
@@ -424,6 +505,39 @@ mod tests {
         assert_eq!(
             h[0]["trigger"]["unless-domain"],
             serde_json::json!(["*a.example", "*b.example"])
+        );
+    }
+
+    #[test]
+    fn everywhere_exception_wins_over_site_exceptions_in_either_order() {
+        for lists in [
+            ["##.promo\na.example#@#.promo\n", "#@#.promo\n"],
+            ["##.promo\n#@#.promo\n", "a.example#@#.promo\n"],
+        ] {
+            let lists = lists.map(str::to_owned);
+            let out: Vec<serde_json::Value> =
+                serde_json::from_str(&to_content_rules_capped(&lists, 100).unwrap()).unwrap();
+            assert!(hides(&out).is_empty(), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn internationalised_domains_are_punycoded_not_dropped() {
+        assert_eq!(
+            ascii_line("||пример.рф^$script,domain=~тест.рф|a.com").as_deref(),
+            Some("||xn--e1afmkfd.xn--p1ai^$script,domain=~xn--e1aybc.xn--p1ai|a.com")
+        );
+        assert_eq!(
+            ascii_line("пример.рф,b.com##.ad").as_deref(),
+            Some("xn--e1afmkfd.xn--p1ai,b.com##.ad")
+        );
+        assert_eq!(ascii_line("##.реклама"), None);
+        let out = rules("||пример.рф^\n", 100);
+        assert!(
+            out.iter().any(|r| r["trigger"]["url-filter"]
+                .as_str()
+                .is_some_and(|f| f.contains("xn--e1afmkfd"))),
+            "{out:?}"
         );
     }
 
