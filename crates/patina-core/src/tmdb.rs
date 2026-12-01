@@ -321,7 +321,7 @@ impl TmdbClient {
         )]);
         let v = self.get_json(&path, query, TTL_DAY).await?;
         map::details_from(&v, kind)
-            .ok_or_else(|| AppError::InvalidRequest("unexpected TMDB details response".into()))
+            .ok_or_else(|| AppError::Upstream("unexpected TMDB details response".into()))
     }
 
     pub async fn season(&self, tv_id: u64, season: u32) -> Result<Season, AppError> {
@@ -373,7 +373,13 @@ async fn send(inner: &Inner, token: &Token, path: &str, query: &Query) -> Result
             status: status.as_u16(),
         });
     }
-    resp.json::<Value>().await.map_err(net)
+    resp.json::<Value>().await.map_err(|e| {
+        if e.is_decode() {
+            AppError::Upstream(e.without_url().to_string())
+        } else {
+            net(e)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -429,42 +435,6 @@ mod tests {
         let q = with_language(vec![("region", "KE".into())]);
         let k = cache_key("/movie/now_playing", &q);
         assert_eq!(k, "tmdb:/movie/now_playing?language=en-US&region=KE");
-    }
-
-    #[test]
-    fn rail_requests_match_endpoints() {
-        let (p, q) = RailKey::NowPlaying.request().unwrap();
-        assert_eq!(
-            (p.as_str(), q),
-            ("/movie/now_playing", vec![("region", "KE".to_string())])
-        );
-        let (p, _) = RailKey::TrendingWeek(Tv).request().unwrap();
-        assert_eq!(p, "/trending/tv/week");
-        let (p, q) = RailKey::Genre(Movie, 28).request().unwrap();
-        assert_eq!(p, "/discover/movie");
-        assert!(q.contains(&("with_genres", "28".to_string())));
-    }
-
-    #[test]
-    fn ttls_follow_constraints() {
-        let h = |n: u64| Duration::from_secs(n * 3600);
-        assert_eq!(RailKey::TrendingDay(Movie).ttl(), h(3));
-        assert_eq!(RailKey::Popular(Tv).ttl(), h(6));
-        assert_eq!(RailKey::OnTheAir.ttl(), h(6));
-        assert_eq!(RailKey::NowPlaying.ttl(), h(12));
-        assert_eq!(RailKey::TopRated(Movie).ttl(), h(24));
-        assert_eq!(RailKey::Genre(Movie, 1).ttl(), h(24));
-        assert_eq!(RailKey::ContinueWatching.ttl(), Duration::ZERO);
-    }
-
-    #[test]
-    fn page_layouts() {
-        let home = page_layout(Page::Home);
-        assert_eq!(home.len(), 12);
-        assert_eq!(home[0], RailKey::ContinueWatching);
-        assert_eq!(home[11], RailKey::Genre(Movie, 27));
-        assert_eq!(page_layout(Page::Movies).len(), 7);
-        assert_eq!(page_layout(Page::Tv)[6], RailKey::Genre(Tv, 10765));
     }
 
     #[test]

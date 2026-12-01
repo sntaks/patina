@@ -31,6 +31,8 @@ export function errorMessage(e: unknown): string {
       return "Add your TMDB token in Settings to load new titles.";
     case "tmdb":
       return "TMDB refused the request. Check your token in Settings.";
+    case "upstream":
+      return "TMDB sent something Patina didn't understand. Try again later.";
     case "storage":
       return "Patina couldn't read or write its local data.";
     default:

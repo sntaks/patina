@@ -8,6 +8,8 @@ pub enum AppError {
     NoToken,
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+    #[error("unexpected response from TMDB: {0}")]
+    Upstream(String),
     #[error("storage error: {0}")]
     Storage(String),
 }
@@ -19,6 +21,7 @@ impl AppError {
             AppError::Tmdb { .. } => "tmdb",
             AppError::NoToken => "no_token",
             AppError::InvalidRequest(_) => "invalid_request",
+            AppError::Upstream(_) => "upstream",
             AppError::Storage(_) => "storage",
         }
     }

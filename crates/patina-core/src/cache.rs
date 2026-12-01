@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,7 +26,7 @@ pub fn freshness(fetched_at: i64, ttl: i64, now: i64) -> Freshness {
 
 struct Inner {
     conn: Mutex<Connection>,
-    in_flight: Mutex<HashSet<String>>,
+    in_flight: Mutex<HashMap<String, tokio::sync::watch::Sender<()>>>,
 }
 
 #[derive(Clone)]
@@ -38,6 +39,7 @@ struct InFlightGuard {
     key: String,
 }
 
+/// Dropping the guard drops the key's sender, which wakes every follower.
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         lock(&self.inner.in_flight).remove(&self.key);
@@ -96,7 +98,7 @@ impl Cache {
         Ok(Cache {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
-                in_flight: Mutex::new(HashSet::new()),
+                in_flight: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -168,21 +170,39 @@ impl Cache {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<serde_json::Value, AppError>> + Send + 'static,
     {
-        let cached = self
-            .read(key)?
-            .and_then(|(json, at)| serde_json::from_str(&json).ok().map(|v| (v, at)));
+        loop {
+            let cached = self
+                .read(key)?
+                .and_then(|(json, at)| serde_json::from_str(&json).ok().map(|v| (v, at)));
 
-        match cached {
-            Some((value, at)) => {
+            if let Some((value, at)) = cached {
                 if freshness(at, ttl.as_secs() as i64, now_secs()) == Freshness::Stale {
                     self.spawn_refresh(key, ttl, fetch, on_refresh);
                 }
-                Ok(value)
+                return Ok(value);
             }
-            None => {
-                let value = fetch().await?;
-                self.put(key, &value, ttl)?;
-                Ok(value)
+            match self.claim(key) {
+                Ok(_guard) => {
+                    let value = fetch().await?;
+                    self.put(key, &value, ttl)?;
+                    return Ok(value);
+                }
+                Err(mut leader) => {
+                    let _ = leader.changed().await;
+                }
+            }
+        }
+    }
+
+    fn claim(&self, key: &str) -> Result<InFlightGuard, tokio::sync::watch::Receiver<()>> {
+        match lock(&self.inner.in_flight).entry(key.to_string()) {
+            Entry::Occupied(e) => Err(e.get().subscribe()),
+            Entry::Vacant(e) => {
+                e.insert(tokio::sync::watch::channel(()).0);
+                Ok(InFlightGuard {
+                    inner: self.inner.clone(),
+                    key: key.to_string(),
+                })
             }
         }
     }
@@ -197,17 +217,13 @@ impl Cache {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<serde_json::Value, AppError>> + Send + 'static,
     {
-        if !lock(&self.inner.in_flight).insert(key.to_string()) {
+        let Ok(guard) = self.claim(key) else {
             return;
-        }
+        };
         let cache = self.clone();
         let key = key.to_string();
-        let _guard = InFlightGuard {
-            inner: self.inner.clone(),
-            key: key.clone(),
-        };
         tokio::spawn(async move {
-            let _guard = _guard;
+            let _guard = guard;
             let result = match fetch().await {
                 Ok(value) => cache.put(&key, &value, ttl),
                 Err(e) => Err(e),
@@ -444,6 +460,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(now, json!({"new": true}));
+    }
+
+    #[tokio::test]
+    async fn concurrent_misses_share_one_fetch() {
+        let cache = Cache::open_in_memory().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let get = || {
+            let calls = calls.clone();
+            cache.get_or_fetch(
+                "k",
+                Duration::from_secs(60),
+                move || async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok(json!({"a": 1}))
+                },
+                |_| {},
+            )
+        };
+        let (a, b) = tokio::join!(get(), get());
+        assert_eq!(a.unwrap(), json!({"a": 1}));
+        assert_eq!(b.unwrap(), json!({"a": 1}));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
