@@ -62,9 +62,47 @@ samples. "Ended" means `currentTime >= duration - 1` on a `timeupdate`.
 A `youtube-nocookie.com` embed (`autoplay=1&mute=1`) in the main webview
 autoplays muted on WebKitGTK. The hero trailer (Task 13) stays in scope.
 
+Update (Task 15): this held only in dev (`http://localhost`). The release build
+loads from `tauri://localhost`, which YouTube rejects with player Error 153, so the
+trailer was dropped.
+
 ## Known issues
 
-- vixsrc: seeking forward goes black. It is ordered third for that reason.
+- vixsrc: seeking forward went black. Fixed in PR #18 (classic MSE instead of ManagedMediaSource).
 - WebKit logs `Unable to open pipewire remote` at start. Audio still works.
 - vidrock: double-click doesn't toggle fullscreen (provider behaviour).
-- Resource budget numbers are measured in Task 15, not here.
+
+## Budget (Task 15, release build, 2026-12-01)
+
+Owner's machine: 6.7 GB RAM, with about 2 GB in swap during the runs. Memory is
+`Pss + SwapPss` from `/proc/<pid>/smaps_rollup`, summed over `patina` and its WebKit
+processes. PSS alone undercounted by up to 200 MB here because pages were swapped
+out, so earlier PSS-only figures are not comparable.
+
+| Metric | Target | Measured | |
+|---|---|---|---|
+| Release binary | ≤ 15 MB | 12.6 MB (`opt-level = "s"`) | ✅ |
+| `.deb` | ≤ 15 MB | 5.5 MiB | ✅ |
+| AppImage | not budgeted | 86.8 MiB (bundles WebKitGTK) | n/a |
+| RAM browsing, X11 (cold launch, Home rails scrolled, Movies, TV, one modal) | ≤ 400 MB | 356–361 MB | ✅ |
+| RAM idle on Home, X11 | ≤ 400 MB | 275 MB | ✅ |
+| RAM idle on Home, Wayland | ≤ 400 MB | 314–316 MB | ✅ |
+| RAM during playback / 30 s after leaving the player | within 30 MB of browsing | not measured: see below | ⚠️ |
+| CPU idle, window minimised (`pidstat 5 3`) | ~0% | patina 0.07%, WebKit 0.00% | ✅ |
+
+The RAM target was 250 MB. The owner raised it to 400 MB after these measurements.
+
+Levers applied: ad content filter (about 100 MB) loaded only while a player is open;
+WebKit document-viewer cache model; no hero trailer.
+
+Levers tried and rejected:
+- `WEBKIT_DISABLE_COMPOSITING_MODE=1`: X11 browsing went up to 466 MB. Wayland idle 279 MB.
+- `WEBKIT_DISABLE_DMABUF_RENDERER=1`: Wayland idle 277 MB (−40 MB), at a likely cost
+  to video smoothness. Not adopted.
+
+Wayland costs more than X11: Mesa/LLVM (about 23 MB of `libLLVM` mapped) is loaded in
+both the UI and web processes, plus GL buffers.
+
+Playback memory could not be measured: the xdotool harness drives Patina through
+XWayland, and when a native Wayland window sits above Patina, the clicks go to that
+window instead (the pointer reports the root window).
