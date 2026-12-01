@@ -87,6 +87,7 @@ out, so earlier PSS-only figures are not comparable.
 | RAM browsing, X11 (cold launch, Home rails scrolled, Movies, TV, one modal) | ≤ 400 MB | 356–361 MB | ✅ |
 | RAM idle on Home, X11 | ≤ 400 MB | 275 MB | ✅ |
 | RAM idle on Home, Wayland | ≤ 400 MB | 314–316 MB | ✅ |
+| RAM browsing, Wayland (one manual run by the owner, same route) | ≤ 400 MB | 323 MB | ✅ |
 | RAM during playback (vidcore), X11 | not budgeted | 349 MB | n/a |
 | RAM 30 s after leaving the player, X11 | within 30 MB of before playing (306 MB) | 295 MB | ✅ |
 | CPU idle, window minimised (`pidstat 5 3`) | ~0% | patina 0.07%, WebKit 0.00% | ✅ |
