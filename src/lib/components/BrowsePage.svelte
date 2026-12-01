@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import {
     continueList,
     getGenres,
@@ -8,7 +8,6 @@
     getRail,
     isAppError,
     onCacheUpdated,
-    type Card as CardData,
     type ContinueEntry,
     type HeroItem,
     type MediaKind,
@@ -20,7 +19,8 @@
   import Card from "./Card.svelte";
   import ContinueCard from "./ContinueCard.svelte";
   import Hero from "./Hero.svelte";
-  import PosterGrid from "./PosterGrid.svelte";
+  import Icon from "./Icon.svelte";
+  import PagedGrid from "./PagedGrid.svelte";
   import { railsGroup } from "$lib/focus";
   import Rail from "./Rail.svelte";
 
@@ -77,9 +77,13 @@
   let continues = $state<ContinueEntry[] | null>(null);
 
   let genres = $state<[number, string][]>([]);
-  let genreId = $state<number | null>(null);
-  let grid = $state<CardData[] | null>(null);
-  let gridFailed = $state(false);
+  /** A paged grid shown in place of the rails: a genre chip, or a rail's "See all". */
+  let view = $state<{ key: RailKey; title: string } | null>(null);
+  const genreId = $derived(view?.key.kind === "genre" ? view.key.args[1] : null);
+  /** The rail "See all" came from, so Back can return to it. */
+  let origin: string | null = null;
+  let main = $state<HTMLElement>();
+  let viewHead = $state<HTMLElement>();
 
   let run = 0;
   let toasted = false;
@@ -170,18 +174,31 @@
     }
   }
 
-  async function pickGenre(gid: number | null) {
-    genreId = gid;
-    grid = null;
-    gridFailed = false;
-    if (gid === null || !media) return;
-    try {
-      const r = await getRail({ kind: "genre", args: [media, gid] });
-      if (genreId === gid) grid = r.items;
-    } catch (e) {
-      if (genreId !== gid) return;
-      gridFailed = true;
-      toastError(e);
+  function pickGenre(gid: number | null) {
+    origin = null;
+    const name = genres.find(([g]) => g === gid)?.[1];
+    view = gid !== null && media && name ? { key: { kind: "genre", args: [media, gid] }, title: name } : null;
+  }
+
+  async function seeAll(key: RailKey, title: string) {
+    // On Movies and TV a genre rail is the same list as its chip.
+    if (key.kind === "genre" && genres.some(([g]) => g === key.args[1])) pickGenre(key.args[1]);
+    else view = { key, title };
+    origin = id(key);
+    await tick();
+    viewHead?.scrollIntoView({ block: "start" });
+    viewHead?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  }
+
+  async function back() {
+    const from = origin;
+    view = null;
+    origin = null;
+    await tick();
+    const rail = from ? main?.querySelector<HTMLElement>(`[data-rail="${CSS.escape(from)}"]`) : null;
+    if (rail) {
+      rail.scrollIntoView({ block: "start" });
+      rail.querySelector<HTMLElement>("[data-see-all]")?.focus({ preventScroll: true });
     }
   }
 
@@ -192,8 +209,8 @@
     untrack(() => {
       load();
       genres = [];
-      genreId = null;
-      grid = null;
+      view = null;
+      origin = null;
       if (m) {
         getGenres(m)
           .then((g) => media === m && (genres = g))
@@ -238,26 +255,24 @@
     <div class="nav-gap"></div>
   {/if}
 
-  <main class:overlap={hero && hero.length > 0} use:railsGroup>
+  <main class:overlap={hero && hero.length > 0} bind:this={main} use:railsGroup>
     {#if media && genres.length > 0}
       <div class="chips" role="group" aria-label="Genres">
-        <button class="chip" aria-pressed={genreId === null} onclick={() => pickGenre(null)}>All</button>
+        <button class="chip" aria-pressed={view === null} onclick={() => pickGenre(null)}>All</button>
         {#each genres as [gid, name] (gid)}
           <button class="chip" aria-pressed={genreId === gid} onclick={() => pickGenre(gid)}>{name}</button>
         {/each}
       </div>
     {/if}
 
-    {#if genreId !== null}
-      {#if gridFailed}
-        <p class="note">Couldn't load this genre. Try another, or pick All.</p>
-      {:else if grid === null}
-        <PosterGrid loading />
-      {:else if grid.length === 0}
-        <p class="note">Nothing here yet.</p>
-      {:else}
-        <PosterGrid cards={grid} />
-      {/if}
+    {#if view}
+      <div class="view-head" bind:this={viewHead}>
+        <button class="back" onclick={back}><Icon name="back" />Back</button>
+        <h2>{view.title}</h2>
+      </div>
+      {#key id(view.key)}
+        <PagedGrid railKey={view.key} />
+      {/key}
     {:else}
       {#each keys as key (id(key))}
         {#if key.kind === "continue_watching"}
@@ -285,9 +300,11 @@
               {/each}
             </Rail>
           {:else if r !== ERROR && r.items.length > 0}
-            <Rail title={r.title} count={r.items.length}>
-              {#each r.items as card (card.media + card.id)}<Card {card} />{/each}
-            </Rail>
+            <div data-rail={id(key)}>
+              <Rail title={r.title} count={r.items.length} onseeall={() => seeAll(key, r.title)}>
+                {#each r.items as card (card.media + card.id)}<Card {card} />{/each}
+              </Rail>
+            </div>
           {/if}
         {/if}
       {/each}
@@ -353,9 +370,42 @@
     border-color: var(--accent-lo);
     color: var(--accent-hi);
   }
-  .note {
-    padding: var(--s7) var(--gutter);
-    color: var(--muted);
+  [data-rail] {
+    scroll-margin-top: calc(var(--nav-h) + var(--s4));
+  }
+  .view-head {
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+    padding: 0 var(--gutter) var(--s5);
+    scroll-margin-top: calc(var(--nav-h) + var(--s4));
+  }
+  .view-head h2 {
+    margin: 0;
+    font-size: var(--fs-lg);
+    font-weight: 700;
+    color: var(--brass);
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    height: 34px;
+    padding: 0 var(--s4) 0 var(--s2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--surface);
+    color: var(--text);
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    transition: background-color var(--t-fast) var(--ease);
+  }
+  .back:hover {
+    background: var(--raise);
+  }
+  .back :global(svg) {
+    width: 16px;
+    height: 16px;
   }
   .skel {
     flex: 0 0 auto;

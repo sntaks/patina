@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::cache::Cache;
 use crate::error::AppError;
-use crate::model::{Card, Details, HeroItem, MediaKind, Page, Rail, RailKey, Season};
+use crate::model::{Card, Details, HeroItem, MediaKind, Page, Rail, RailKey, RailPage, Season};
 use crate::settings::Token;
 
 const BASE_URL: &str = "https://api.themoviedb.org/3";
@@ -263,14 +263,37 @@ impl TmdbClient {
         Ok(map::genres_from(&v))
     }
 
+    /// Raw TMDB response for one page of a rail. Page 1 sends no `page` param, so its
+    /// cache key is the same one the rails have always used.
+    async fn rail_json(&self, key: &RailKey, page: u32) -> Result<Value, AppError> {
+        if !(1..=map::MAX_PAGES).contains(&page) {
+            return Err(AppError::InvalidRequest(format!(
+                "page must be 1..={}",
+                map::MAX_PAGES
+            )));
+        }
+        let (path, mut extra) = key.request()?;
+        if page > 1 {
+            extra.push(("page", page.to_string()));
+        }
+        self.get_json(&path, with_language(extra), key.ttl()).await
+    }
+
+    pub async fn rail_page(&self, key: &RailKey, page: u32) -> Result<RailPage, AppError> {
+        let v = self.rail_json(key, page).await?;
+        Ok(RailPage {
+            items: map::cards_from_results(&v, key.media_kind(), map::RAIL_CAP),
+            page,
+            total_pages: map::total_pages(&v),
+        })
+    }
+
     pub async fn rail(&self, key: &RailKey) -> Result<Rail, AppError> {
-        let (path, extra) = key.request()?;
-        let kind = key.media_kind();
-        let v = self
-            .get_json(&path, with_language(extra), key.ttl())
-            .await?;
-        let mut items = map::cards_from_results(&v, kind, map::RAIL_CAP);
+        let v = self.rail_json(key, 1).await?;
+        let mut items = map::cards_from_results(&v, key.media_kind(), map::RAIL_CAP);
         if matches!(key, RailKey::TrendingDay(_) | RailKey::TrendingWeek(_)) {
+            // Unranked posters after the numbered ones would render at a different size.
+            items.truncate(map::RANKED);
             map::set_ranks(&mut items);
         }
         let genres = match key {
@@ -428,6 +451,74 @@ mod tests {
         c.set_token(Some(Token::new("k".into())));
         let r = c.rail(&RailKey::ContinueWatching).await;
         assert!(matches!(r, Err(AppError::InvalidRequest(_))));
+    }
+
+    #[tokio::test]
+    async fn rail_page_one_shares_the_rail_cache_and_later_pages_add_page_param() {
+        let c = client();
+        let key = RailKey::Genre(Movie, 28);
+        let (path, extra) = key.request().unwrap();
+        let page1 = cache_key(&path, &with_language(extra.clone()));
+        assert!(!page1.contains("page="));
+        let mut extra2 = extra;
+        extra2.push(("page", "2".into()));
+        let page2 = cache_key(&path, &with_language(extra2));
+        assert!(page2.contains("page=2&") && page2.ends_with("with_genres=28"));
+
+        let body = r#"{"page":2,"total_pages":900,"results":[{"id":7,"title":"B"}]}"#;
+        c.cache
+            .get_or_fetch(
+                &page2,
+                key.ttl(),
+                || async { Ok(serde_json::from_str(body).unwrap()) },
+                |_| {},
+            )
+            .await
+            .unwrap();
+        let p = c.rail_page(&key, 2).await.unwrap();
+        assert_eq!((p.page, p.total_pages, p.items.len()), (2, 500, 1));
+        assert!(matches!(c.rail_page(&key, 1).await, Err(AppError::NoToken)));
+    }
+
+    #[tokio::test]
+    async fn trending_rail_is_the_ranked_top_ten_but_its_pages_are_full() {
+        let c = client();
+        let key = RailKey::TrendingWeek(Tv);
+        let (path, extra) = key.request().unwrap();
+        let results: Vec<String> = (1..=20)
+            .map(|i| format!(r#"{{"id":{i},"name":"S{i}","media_type":"tv"}}"#))
+            .collect();
+        let body = format!(r#"{{"total_pages":3,"results":[{}]}}"#, results.join(","));
+        c.cache
+            .get_or_fetch(
+                &cache_key(&path, &with_language(extra)),
+                key.ttl(),
+                || async move { Ok(serde_json::from_str(&body).unwrap()) },
+                |_| {},
+            )
+            .await
+            .unwrap();
+        let rail = c.rail(&key).await.unwrap();
+        assert_eq!(rail.items.len(), 10);
+        assert!(rail.items.iter().all(|i| i.rank.is_some()));
+        assert_eq!(c.rail_page(&key, 1).await.unwrap().items.len(), 20);
+    }
+
+    #[tokio::test]
+    async fn rail_page_rejects_out_of_range_pages() {
+        let c = client();
+        c.set_token(Some(Token::new("k".into())));
+        let key = RailKey::Popular(Movie);
+        for page in [0, 501] {
+            assert!(matches!(
+                c.rail_page(&key, page).await,
+                Err(AppError::InvalidRequest(_))
+            ));
+        }
+        assert!(matches!(
+            c.rail_page(&RailKey::ContinueWatching, 1).await,
+            Err(AppError::InvalidRequest(_))
+        ));
     }
 
     #[test]

@@ -7,6 +7,7 @@ fn main() {
             "player_event",
             "get_layout",
             "get_rail",
+            "get_rail_page",
             "get_hero",
             "get_details",
             "get_season",

@@ -10,6 +10,7 @@
     "allow-player-close",
     "allow-get-layout",
     "allow-get-rail",
+    "allow-get-rail-page",
     "allow-get-hero",
     "allow-get-details",
     "allow-get-season",

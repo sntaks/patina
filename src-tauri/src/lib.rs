@@ -318,6 +318,7 @@ pub fn run() {
             player_event,
             commands::get_layout,
             commands::get_rail,
+            commands::get_rail_page,
             commands::get_hero,
             commands::get_details,
             commands::get_season,

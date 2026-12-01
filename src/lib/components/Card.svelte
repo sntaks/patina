@@ -69,6 +69,7 @@
   {/if}
   <div
     class="card"
+    data-hover-card
     class:on={active}
     role="group"
     onpointerenter={enter}
@@ -108,7 +109,6 @@
 <style>
   .item {
     flex: 0 0 auto;
-    scroll-snap-align: start;
     display: flex;
     align-items: flex-end;
     width: var(--card-w, 168px);
