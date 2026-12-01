@@ -117,7 +117,7 @@ export interface Inset {
 }
 
 export type AppErrorKind =
-  "network" | "tmdb" | "no_token" | "invalid_request" | "storage";
+  "network" | "tmdb" | "no_token" | "invalid_request" | "upstream" | "storage";
 
 export interface AppError {
   kind: AppErrorKind;

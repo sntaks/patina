@@ -16,7 +16,7 @@ fn non_empty(v: &Value, key: &str) -> Option<String> {
 }
 
 fn year_of(date: &str) -> Option<u16> {
-    date.get(..4)?.parse().ok()
+    date.get(..4)?.parse().ok().filter(|&y| y > 0)
 }
 
 pub(crate) fn card_from(v: &Value, default_kind: Option<MediaKind>) -> Option<Card> {
@@ -251,6 +251,7 @@ mod tests {
         let c = &cards[1];
         assert_eq!(c.id, 999);
         assert_eq!(c.year, None);
+        assert_eq!(year_of("0000-00-00"), None);
         assert_eq!(c.poster, None);
         assert_eq!(c.backdrop, None);
         assert_eq!(c.rating, 0.0);
