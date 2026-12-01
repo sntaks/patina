@@ -31,7 +31,8 @@ fn split(size: &str, path: &str) -> Result<(String, String), AppError> {
     Ok((size.to_string(), name.to_string()))
 }
 
-pub fn resolve(root: &Path, size: &str, path: &str) -> Result<PathBuf, AppError> {
+#[cfg(test)]
+fn resolve(root: &Path, size: &str, path: &str) -> Result<PathBuf, AppError> {
     let (size, name) = split(size, path)?;
     Ok(root.join(size).join(name))
 }
