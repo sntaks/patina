@@ -37,6 +37,7 @@ async fn player_open(
         .ok_or_else(|| AppError::InvalidRequest(format!("unknown provider {key}")))?;
     let url = embed_url(p, &req)?;
     session.clear();
+    content_filter::acquire(&app).await;
     player::open(&app, url.clone(), allowlist_for(p), inset)?;
     session.start(req.media, req.tmdb_id);
     Ok(url)
@@ -54,6 +55,7 @@ async fn player_close(
 ) -> Result<(), AppError> {
     session.clear();
     player::close(&app);
+    content_filter::release(&app);
     Ok(())
 }
 
@@ -129,8 +131,8 @@ fn save_progress(state: &commands::AppState, media: MediaKind, id: u64, pct: f32
     });
 }
 
-/// Reuses yesterday's compiled filter at once, then refreshes the lists and
-/// recompiles in the background.
+/// Refreshes the lists in the background and recompiles the stored filter when
+/// they change or none loads.
 fn start_adblock(app: &AppHandle) {
     if !content_filter::SUPPORTED {
         return;
@@ -142,57 +144,67 @@ fn start_adblock(app: &AppHandle) {
     let loaded = content_filter::load_or_compile(app, None);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let started = std::time::Instant::now();
-        let changed = match patina_core::adblock::refresh_lists(&lists_dir).await {
-            Ok(changed) => changed,
-            Err(e) => {
-                tracing::warn!(error = %e, "adblock: list refresh failed");
-                return;
-            }
-        };
-        tracing::info!(
-            changed,
-            ms = started.elapsed().as_millis() as u64,
-            "adblock: lists refreshed"
-        );
-        let loaded = loaded.await.unwrap_or(false);
-        if !changed && loaded {
-            return;
-        }
-        let texts = patina_core::adblock::read_lists(&lists_dir).await;
-        let hash = patina_core::adblock::hash_lists(&texts);
-        let marker = patina_core::adblock::read_marker(&lists_dir);
-        if !patina_core::adblock::should_convert(marker, hash, changed, loaded) {
-            tracing::warn!("adblock: skipping lists that crashed conversion");
-            return;
-        }
-        if let Err(e) = patina_core::adblock::write_marker(&lists_dir, hash) {
-            tracing::warn!(error = %e, "adblock: cannot write crash marker; skipping conversion");
-            return;
-        }
-        let started = std::time::Instant::now();
-        let rules = tauri::async_runtime::spawn_blocking(move || {
-            patina_core::adblock::to_content_rules(&texts).map(|json| {
-                let count = json.matches("\"trigger\"").count();
-                (json, count)
-            })
-        })
-        .await;
-        // Reaching here means conversion did not abort the process.
-        patina_core::adblock::clear_marker(&lists_dir);
-        match rules {
-            Ok(Ok((json, count))) => {
-                tracing::info!(
-                    rules = count,
-                    ms = started.elapsed().as_millis() as u64,
-                    "adblock: lists converted"
-                );
-                content_filter::load_or_compile(&app, Some(json));
-            }
-            Ok(Err(e)) => tracing::warn!(error = %e, "adblock: conversion failed"),
-            Err(e) => tracing::warn!(error = %e, "adblock: conversion task failed"),
-        }
+        refresh_filter(&app, lists_dir, loaded).await;
+        // Freed until a player opens; reloading it takes a few ms.
+        content_filter::release_unused(&app);
     });
+}
+
+async fn refresh_filter(
+    app: &AppHandle,
+    lists_dir: std::path::PathBuf,
+    loaded: tokio::sync::oneshot::Receiver<bool>,
+) {
+    let started = std::time::Instant::now();
+    let changed = match patina_core::adblock::refresh_lists(&lists_dir).await {
+        Ok(changed) => changed,
+        Err(e) => {
+            tracing::warn!(error = %e, "adblock: list refresh failed");
+            return;
+        }
+    };
+    tracing::info!(
+        changed,
+        ms = started.elapsed().as_millis() as u64,
+        "adblock: lists refreshed"
+    );
+    let loaded = loaded.await.unwrap_or(false);
+    if !changed && loaded {
+        return;
+    }
+    let texts = patina_core::adblock::read_lists(&lists_dir).await;
+    let hash = patina_core::adblock::hash_lists(&texts);
+    let marker = patina_core::adblock::read_marker(&lists_dir);
+    if !patina_core::adblock::should_convert(marker, hash, changed, loaded) {
+        tracing::warn!("adblock: skipping lists that crashed conversion");
+        return;
+    }
+    if let Err(e) = patina_core::adblock::write_marker(&lists_dir, hash) {
+        tracing::warn!(error = %e, "adblock: cannot write crash marker; skipping conversion");
+        return;
+    }
+    let started = std::time::Instant::now();
+    let rules = tauri::async_runtime::spawn_blocking(move || {
+        patina_core::adblock::to_content_rules(&texts).map(|json| {
+            let count = json.matches("\"trigger\"").count();
+            (json, count)
+        })
+    })
+    .await;
+    // Reaching here means conversion did not abort the process.
+    patina_core::adblock::clear_marker(&lists_dir);
+    match rules {
+        Ok(Ok((json, count))) => {
+            tracing::info!(
+                rules = count,
+                ms = started.elapsed().as_millis() as u64,
+                "adblock: lists converted"
+            );
+            let _ = content_filter::load_or_compile(app, Some(json)).await;
+        }
+        Ok(Err(e)) => tracing::warn!(error = %e, "adblock: conversion failed"),
+        Err(e) => tracing::warn!(error = %e, "adblock: conversion task failed"),
+    }
 }
 
 const RESPONSE_CACHE_MAX: u64 = 50 * 1024 * 1024;
@@ -275,6 +287,8 @@ pub fn run() {
             let state = build_state(app.handle())?;
             app.manage(state);
             start_adblock(app.handle());
+            #[cfg(target_os = "linux")]
+            set_cache_model(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -322,4 +336,26 @@ pub fn run() {
                 patina_core::adblock::clear_marker(&dir.join("adblock"));
             }
         });
+}
+
+/// Browsing needs no back/forward page cache; the document-viewer model trims WebKit's memory.
+/// The player child webview shares this default context.
+#[cfg(target_os = "linux")]
+fn set_cache_model(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    use webkit2gtk::{WebContextExt, WebViewExt};
+
+    let Some(main) = app.get_webview_window("main") else {
+        tracing::warn!("webkit cache model: main webview missing");
+        return;
+    };
+    let result = main.with_webview(|pv| {
+        if let Some(ctx) = pv.inner().context() {
+            ctx.set_cache_model(webkit2gtk::CacheModel::DocumentViewer);
+            tracing::info!("webkit cache model: document viewer");
+        }
+    });
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "webkit cache model failed");
+    }
 }

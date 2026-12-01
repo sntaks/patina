@@ -22,7 +22,6 @@ pub enum PlayMode {
 pub struct Settings {
     pub default_provider: String,
     pub provider_order: Vec<String>,
-    pub hero_trailer: bool,
     pub auto_next_secs: u32,
     pub play_mode: PlayMode,
 }
@@ -32,7 +31,6 @@ impl Default for Settings {
         Self {
             default_provider: providers()[0].key.to_string(),
             provider_order: providers().iter().map(|p| p.key.to_string()).collect(),
-            hero_trailer: true,
             auto_next_secs: 10,
             play_mode: PlayMode::Embedded,
         }
@@ -199,6 +197,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("settings.json"), "{not json").unwrap();
         assert_eq!(load(dir.path()), Settings::default());
+    }
+
+    #[test]
+    fn old_settings_with_hero_trailer_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"default_provider":"x","hero_trailer":true,"auto_next_secs":5}"#,
+        )
+        .unwrap();
+        let s = load(dir.path());
+        assert_eq!(s.default_provider, "x");
+        assert_eq!(s.auto_next_secs, 5);
     }
 
     #[test]

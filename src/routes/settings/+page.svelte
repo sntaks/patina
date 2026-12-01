@@ -24,7 +24,7 @@
   let confirming = $state(false);
   let disconnecting = $state(false);
 
-  let saved = $state<"playback" | "home" | null>(null);
+  let saved = $state<"playback" | null>(null);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
   let clearing = $state(false);
@@ -53,7 +53,7 @@
   let confirmed: Settings | null = null;
   let queue: Promise<void> = Promise.resolve();
 
-  function save(patch: Partial<Settings>, section: "playback" | "home") {
+  function save(patch: Partial<Settings>, section: "playback") {
     if (!settings) return;
     settings = { ...settings, ...patch };
     queue = queue.then(async () => {
@@ -247,23 +247,6 @@
         </select>
       </div>
     </section>
-
-    <section aria-labelledby="h-home">
-      <div class="head">
-        <h2 id="h-home">Home</h2>
-        <span class="saved" class:show={saved === "home"} role="status">{saved === "home" ? "Saved" : ""}</span>
-      </div>
-      <label class="switch">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={settings.hero_trailer}
-          onchange={(e) => save({ hero_trailer: e.currentTarget.checked }, "home")}
-        />
-        <span class="track" aria-hidden="true"><span class="knob"></span></span>
-        <span>Play trailers in the hero</span>
-      </label>
-    </section>
   {:else if loadFailed}
     <p class="error">Couldn't load your settings. Reopen this page to try again.</p>
   {/if}
@@ -456,51 +439,6 @@
     width: 18px;
     height: 18px;
     margin: 0;
-  }
-  .switch {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s3);
-    font-weight: 500;
-    font-size: var(--fs-md);
-    cursor: pointer;
-    position: relative;
-  }
-  .switch input {
-    position: absolute;
-    opacity: 0;
-    width: 44px;
-    height: 24px;
-    margin: 0;
-    cursor: pointer;
-  }
-  .track {
-    flex: none;
-    width: 44px;
-    height: 24px;
-    border-radius: var(--r-pill);
-    background: var(--raise-hi);
-    padding: 3px;
-    transition: background-color var(--t-med) var(--ease);
-  }
-  .knob {
-    display: block;
-    width: 18px;
-    height: 18px;
-    border-radius: var(--r-pill);
-    background: var(--text);
-    transition: transform var(--t-med) var(--ease);
-  }
-  .switch input:checked + .track {
-    background: var(--accent);
-  }
-  .switch input:checked + .track .knob {
-    transform: translateX(20px);
-    background: var(--accent-ink);
-  }
-  .switch input:focus-visible + .track {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
   }
   .freed {
     color: var(--muted);

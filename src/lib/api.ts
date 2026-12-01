@@ -104,7 +104,6 @@ export interface ContinueEntry {
 export interface Settings {
   default_provider: string;
   provider_order: string[];
-  hero_trailer: boolean;
   auto_next_secs: number;
   play_mode: PlayMode;
 }
