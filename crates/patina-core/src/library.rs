@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -8,6 +8,8 @@ use crate::error::AppError;
 use crate::model::{Card, ContinueEntry, MediaKind};
 
 const CONTINUE_CAP: i64 = 20;
+const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
+const SCHEMA_VERSION: i64 = 1;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS watchlist (
@@ -60,11 +62,11 @@ fn media_str(media: MediaKind) -> &'static str {
     }
 }
 
-fn media_from(s: &str) -> MediaKind {
-    if s == "tv" {
-        MediaKind::Tv
-    } else {
-        MediaKind::Movie
+fn media_from(s: &str) -> Option<MediaKind> {
+    match s {
+        "movie" => Some(MediaKind::Movie),
+        "tv" => Some(MediaKind::Tv),
+        _ => None,
     }
 }
 
@@ -81,7 +83,10 @@ impl Library {
     }
 
     fn from_conn(conn: Connection) -> Result<Library, AppError> {
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
         conn.execute_batch(SCHEMA).map_err(storage)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(storage)?;
         Ok(Library {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -126,8 +131,10 @@ impl Library {
             .map_err(storage)?;
         let mut out = Vec::new();
         for json in rows {
-            let json = json.map_err(storage)?;
-            out.push(serde_json::from_str(&json).map_err(|e| AppError::Storage(e.to_string()))?);
+            match serde_json::from_str(&json.map_err(storage)?) {
+                Ok(card) => out.push(card),
+                Err(e) => tracing::warn!(error = %e, "skipping corrupt watchlist row"),
+            }
         }
         Ok(out)
     }
@@ -172,9 +179,15 @@ impl Library {
         )
         .map_err(storage)?;
         tx.execute(
-            "DELETE FROM continue_watching WHERE rowid NOT IN
-                (SELECT rowid FROM continue_watching ORDER BY updated_at DESC, rowid DESC LIMIT ?1)",
-            params![CONTINUE_CAP],
+            "DELETE FROM continue_watching
+             WHERE NOT (media_type = ?1 AND tmdb_id = ?2) AND rowid NOT IN
+                (SELECT rowid FROM continue_watching WHERE NOT (media_type = ?1 AND tmdb_id = ?2)
+                 ORDER BY updated_at DESC, rowid DESC LIMIT ?3)",
+            params![
+                media_str(entry.media),
+                entry.tmdb_id as i64,
+                CONTINUE_CAP - 1
+            ],
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)
@@ -227,9 +240,14 @@ impl Library {
             .map_err(storage)?;
         let rows = stmt
             .query_map([], |r| {
-                Ok(ContinueEntry {
+                let media = r.get::<_, String>(1)?;
+                let Some(media) = media_from(&media) else {
+                    tracing::warn!(media = %media, "skipping continue-watching row with unknown media type");
+                    return Ok(None);
+                };
+                Ok(Some(ContinueEntry {
                     tmdb_id: r.get::<_, i64>(0)? as u64,
-                    media: media_from(&r.get::<_, String>(1)?),
+                    media,
                     title: r.get(2)?,
                     backdrop: r.get(3)?,
                     season: r.get(4)?,
@@ -238,10 +256,11 @@ impl Library {
                     progress: r.get(7)?,
                     started_at: r.get(8)?,
                     updated_at: r.get(9)?,
-                })
+                }))
             })
             .map_err(storage)?;
-        rows.collect::<Result<_, _>>().map_err(storage)
+        rows.filter_map(|r| r.map_err(storage).transpose())
+            .collect()
     }
 }
 
@@ -354,5 +373,48 @@ mod tests {
         assert!(lib.in_watchlist(MediaKind::Movie, 1).unwrap());
         lib.watchlist_remove(MediaKind::Movie, 1).unwrap();
         assert!(!lib.in_watchlist(MediaKind::Movie, 1).unwrap());
+    }
+
+    #[test]
+    fn old_timestamp_upsert_survives_trim() {
+        let lib = Library::open_in_memory().unwrap();
+        for i in 1..=20u64 {
+            lib.continue_upsert(entry(i, MediaKind::Movie, None, 1000 + i as i64))
+                .unwrap();
+        }
+        lib.continue_upsert(entry(99, MediaKind::Movie, None, 1))
+            .unwrap();
+        let list = lib.continue_list().unwrap();
+        assert_eq!(list.len(), 20);
+        assert!(list.iter().any(|e| e.tmdb_id == 99));
+    }
+
+    #[test]
+    fn corrupt_watchlist_row_is_skipped() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.watchlist_add_at(&card(1), 100).unwrap();
+        lib.watchlist_add_at(&card(2), 200).unwrap();
+        lock(&lib.conn)
+            .execute(
+                "UPDATE watchlist SET card_json = '{bad' WHERE tmdb_id = 2",
+                [],
+            )
+            .unwrap();
+        let list = lib.watchlist().unwrap();
+        assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1]);
+    }
+
+    #[test]
+    fn file_backed_library_persists_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let lib = Library::open(&path).unwrap();
+        lib.watchlist_add_at(&card(7), 100).unwrap();
+        lib.continue_upsert(entry(8, MediaKind::Tv, Some((1, 2)), 200))
+            .unwrap();
+        drop(lib);
+        let lib = Library::open(&path).unwrap();
+        assert_eq!(lib.watchlist().unwrap()[0].id, 7);
+        assert_eq!(lib.continue_list().unwrap()[0].tmdb_id, 8);
     }
 }

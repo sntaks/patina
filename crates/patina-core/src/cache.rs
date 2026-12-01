@@ -16,7 +16,7 @@ pub enum Freshness {
 }
 
 pub fn freshness(fetched_at: i64, ttl: i64, now: i64) -> Freshness {
-    if now - fetched_at < ttl {
+    if now >= fetched_at && now - fetched_at < ttl {
         Freshness::Fresh
     } else {
         Freshness::Stale
@@ -59,6 +59,17 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
+const SCHEMA_VERSION: i64 = 1;
+
+fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+fn set_user_version(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+}
+
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS responses (
     key TEXT PRIMARY KEY,
     json TEXT NOT NULL,
@@ -68,7 +79,20 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS responses (
 
 impl Cache {
     fn from_conn(conn: Connection) -> Result<Cache, AppError> {
+        let version = user_version(&conn).map_err(storage)?;
+        let existed = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE name = 'responses'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(storage)?
+            .is_some();
         conn.execute(SCHEMA, []).map_err(storage)?;
+        if version < SCHEMA_VERSION && !existed {
+            set_user_version(&conn).map_err(storage)?;
+        }
         Ok(Cache {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
@@ -77,15 +101,26 @@ impl Cache {
         })
     }
 
+    /// `auto_vacuum` only takes effect before the first table exists, so it
+    /// is set ahead of everything else, including `journal_mode`.
+    fn configure(conn: &Connection) -> Result<(), AppError> {
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .map_err(storage)
+    }
+
     pub fn open(path: &Path) -> Result<Cache, AppError> {
         let conn = Connection::open(path).map_err(storage)?;
+        Self::configure(&conn)?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(storage)?;
         Self::from_conn(conn)
     }
 
     pub fn open_in_memory() -> Result<Cache, AppError> {
-        Self::from_conn(Connection::open_in_memory().map_err(storage)?)
+        let conn = Connection::open_in_memory().map_err(storage)?;
+        Self::configure(&conn)?;
+        Self::from_conn(conn)
     }
 
     pub(crate) fn put_at(
@@ -184,13 +219,15 @@ impl Cache {
         });
     }
 
+    /// Evicts oldest rows beyond `max_bytes`. Databases created before
+    /// `auto_vacuum` was enabled get one full `VACUUM` after their first
+    /// eviction that deletes rows; later ones reclaim pages incrementally.
     pub fn evict_to(&self, max_bytes: u64) {
-        let conn = lock(&self.inner.conn);
-        // One statement: deletes the oldest rows whose preceding bytes are
-        // still below the excess, so the lock is held briefly.
+        let mut conn = lock(&self.inner.conn);
         let result = (|| -> rusqlite::Result<()> {
-            let total: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(length(json)), 0) FROM responses",
+            let tx = conn.transaction()?;
+            let total: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(length(CAST(json AS BLOB))), 0) FROM responses",
                 [],
                 |r| r.get(0),
             )?;
@@ -198,16 +235,28 @@ impl Cache {
             if excess <= 0 {
                 return Ok(());
             }
-            conn.execute(
+            // One statement: deletes the oldest rows whose preceding bytes are
+            // still below the excess, so the lock is held briefly.
+            let deleted = tx.execute(
                 "DELETE FROM responses WHERE key IN (
                     SELECT key FROM (
-                        SELECT key, SUM(length(json)) OVER (ORDER BY fetched_at, key)
-                            - length(json) AS before
+                        SELECT key, SUM(length(CAST(json AS BLOB))) OVER (ORDER BY fetched_at, key)
+                            - length(CAST(json AS BLOB)) AS before
                         FROM responses
                     ) WHERE before < ?1
                 )",
                 [excess],
             )?;
+            tx.commit()?;
+            if deleted == 0 {
+                return Ok(());
+            }
+            if user_version(&conn)? < SCHEMA_VERSION {
+                conn.execute_batch("VACUUM")?;
+                set_user_version(&conn)?;
+            } else {
+                conn.execute_batch("PRAGMA incremental_vacuum")?;
+            }
             Ok(())
         })();
         if let Err(e) = result {
@@ -220,7 +269,7 @@ impl Cache {
         let conn = lock(&self.inner.conn);
         let result = (|| -> rusqlite::Result<i64> {
             let bytes = conn.query_row(
-                "SELECT COALESCE(SUM(length(json)), 0) FROM responses",
+                "SELECT COALESCE(SUM(length(CAST(json AS BLOB))), 0) FROM responses",
                 [],
                 |r| r.get(0),
             )?;
@@ -267,6 +316,22 @@ mod tests {
         assert_eq!(freshness(100, 50, 149), Freshness::Fresh);
         assert_eq!(freshness(100, 50, 150), Freshness::Stale);
         assert_eq!(freshness(100, 50, 151), Freshness::Stale);
+    }
+
+    #[test]
+    fn backwards_clock_is_stale() {
+        assert_eq!(freshness(100, 50, 40), Freshness::Stale);
+    }
+
+    #[test]
+    fn evict_counts_bytes_not_chars() {
+        let cache = Cache::open_in_memory().unwrap();
+        let body = "é".repeat(50);
+        cache.put_at("old", &body, 1, 10).unwrap();
+        cache.put_at("new", &body, 2, 10).unwrap();
+        cache.evict_to(150);
+        assert!(!cache.has("old"));
+        assert!(cache.has("new"));
     }
 
     #[tokio::test]

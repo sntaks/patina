@@ -52,7 +52,7 @@ pub fn save(dir: &Path, s: &Settings) -> Result<(), AppError> {
     let storage = |e: &dyn std::fmt::Display| AppError::Storage(e.to_string());
     std::fs::create_dir_all(dir).map_err(|e| storage(&e))?;
     let json = serde_json::to_string_pretty(s).map_err(|e| storage(&e))?;
-    std::fs::write(settings_path(dir), json).map_err(|e| storage(&e))
+    crate::atomic::write_atomic_sync(&settings_path(dir), json.as_bytes())
 }
 
 /// A TMDB token. `Debug` never reveals the value.
@@ -219,7 +219,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::new(dir.path());
         store.set("secret").unwrap();
-        let mode = std::fs::metadata(dir.path().join("tmdb_token")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(dir.path().join("tmdb_token"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(store.get().unwrap().expose(), "secret");
         store.clear().unwrap();
