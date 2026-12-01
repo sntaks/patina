@@ -6,7 +6,8 @@ use patina_core::error::AppError;
 use patina_core::images::{ImageCache, content_type, evict_images};
 use patina_core::library::Library;
 use patina_core::model::{
-    Card, ContinueEntry, Details, HeroItem, MediaKind, Page, PlayRequest, Rail, RailKey, Season,
+    Card, ContinueEntry, Details, HeroItem, MediaKind, Page, PlayRequest, Rail, RailKey, RailPage,
+    Season,
 };
 use patina_core::providers::{embed_url, provider, providers};
 use patina_core::settings::{self, Settings, Token, TokenStore};
@@ -83,6 +84,15 @@ pub async fn get_rail(state: State<'_, AppState>, key: RailKey) -> Result<Rail, 
         ));
     }
     state.tmdb.rail(&key).await
+}
+
+#[tauri::command]
+pub async fn get_rail_page(
+    state: State<'_, AppState>,
+    key: RailKey,
+    page: u32,
+) -> Result<RailPage, AppError> {
+    state.tmdb.rail_page(&key, page).await
 }
 
 #[tauri::command]

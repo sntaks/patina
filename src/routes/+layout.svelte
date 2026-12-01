@@ -36,6 +36,24 @@
   }
 
   onMount(checkToken);
+
+  // While anything scrolls, cards ignore the pointer, so posters sliding under a still
+  // cursor don't scale, open their panel or start a dwell timer on every frame.
+  onMount(() => {
+    const root = document.documentElement;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const onScroll = () => {
+      if (!root.hasAttribute("data-scrolling")) root.setAttribute("data-scrolling", "");
+      clearTimeout(idle);
+      idle = setTimeout(() => root.removeAttribute("data-scrolling"), 150);
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("scroll", onScroll, { capture: true });
+      clearTimeout(idle);
+      root.removeAttribute("data-scrolling");
+    };
+  });
 </script>
 
 {#if ready && locked && !watching}

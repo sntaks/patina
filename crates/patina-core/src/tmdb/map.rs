@@ -5,6 +5,8 @@ use crate::model::{
 };
 
 pub(crate) const RAIL_CAP: usize = 20;
+/// TMDB rejects any page past 500, though `total_pages` can report more.
+pub(crate) const MAX_PAGES: u32 = 500;
 const CAST_CAP: usize = 10;
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -63,8 +65,18 @@ pub(crate) fn cards_from_results(v: &Value, kind: Option<MediaKind>, cap: usize)
         .unwrap_or_default()
 }
 
+/// `total_pages` clamped to 1..=MAX_PAGES; a response without it is a single page.
+pub(crate) fn total_pages(v: &Value) -> u32 {
+    v.get("total_pages")
+        .and_then(Value::as_u64)
+        .map_or(1, |n| n.clamp(1, u64::from(MAX_PAGES)) as u32)
+}
+
+/// Ranked rails show the numbered top this many; the rest is behind See all.
+pub(crate) const RANKED: usize = 10;
+
 pub(crate) fn set_ranks(cards: &mut [Card]) {
-    for (i, c) in cards.iter_mut().take(10).enumerate() {
+    for (i, c) in cards.iter_mut().take(RANKED).enumerate() {
         c.rank = Some(i as u8 + 1);
     }
 }

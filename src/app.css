@@ -237,3 +237,9 @@ input {
     animation-duration: 1ms !important;
   }
 }
+
+/* Set by the root layout while any scroll is in progress. Only the cards drop out of hit
+   testing, so wheel and trackpad gestures still reach the rail row beneath them. */
+:root[data-scrolling] [data-hover-card] {
+  pointer-events: none;
+}

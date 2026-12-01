@@ -59,6 +59,14 @@ pub struct Rail {
     pub items: Vec<Card>,
 }
 
+/// One page of a rail's full list, for the paged "See all" and genre grids.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RailPage {
+    pub items: Vec<Card>,
+    pub page: u32,
+    pub total_pages: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Page {

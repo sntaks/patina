@@ -51,6 +51,12 @@ export interface Rail {
   items: Card[];
 }
 
+export interface RailPage {
+  items: Card[];
+  page: number;
+  total_pages: number;
+}
+
 export interface SeasonSummary {
   number: number;
   episode_count: number;
@@ -148,6 +154,8 @@ export interface PlayerProgress {
 export const getLayout = (page: Page) =>
   invoke<RailKey[]>("get_layout", { page });
 export const getRail = (key: RailKey) => invoke<Rail>("get_rail", { key });
+export const getRailPage = (key: RailKey, page: number) =>
+  invoke<RailPage>("get_rail_page", { key, page });
 export const getHero = (media: MediaKind) =>
   invoke<HeroItem[]>("get_hero", { media });
 export const getDetails = (media: MediaKind, id: number) =>

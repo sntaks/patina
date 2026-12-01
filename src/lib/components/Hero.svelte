@@ -12,8 +12,18 @@
   let hovered = $state(false);
   let hidden = $state(false);
   let blurred = $state(false);
+  let offscreen = $state(false);
+  let root = $state<HTMLElement>();
 
-  const paused = $derived(hovered || hidden || blurred);
+  const paused = $derived(hovered || hidden || blurred || offscreen);
+
+  // No full-bleed crossfades while the user is scrolling the rails or a grid below.
+  $effect(() => {
+    if (!root) return;
+    const io = new IntersectionObserver(([e]) => (offscreen = !e.isIntersecting));
+    io.observe(root);
+    return () => io.disconnect();
+  });
 
   $effect(() => {
     const sync = () => {
@@ -56,6 +66,7 @@
 
 <section
   class="hero"
+  bind:this={root}
   aria-roledescription="carousel"
   aria-label="Featured titles"
   onpointerenter={() => (hovered = true)}

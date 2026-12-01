@@ -22,7 +22,7 @@
   }
 </script>
 
-<div class="card" role="group">
+<div class="card" role="group" data-hover-card>
   <button class="open" data-nav onclick={() => openDetails(entry.media, entry.tmdb_id)}>
     {#if entry.backdrop}
       <img src={img("w780", entry.backdrop)} alt="" loading="lazy" decoding="async" />
@@ -53,7 +53,6 @@
   .card {
     position: relative;
     flex: 0 0 auto;
-    scroll-snap-align: start;
     width: 300px;
     aspect-ratio: 16 / 9;
     border-radius: var(--r-md);
