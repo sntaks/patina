@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::AppError;
 use crate::providers::providers;
@@ -55,7 +56,7 @@ pub fn save(dir: &Path, s: &Settings) -> Result<(), AppError> {
     crate::atomic::write_atomic_sync(&settings_path(dir), json.as_bytes())
 }
 
-/// A TMDB token. `Debug` never reveals the value.
+/// A TMDB token. `Debug` never reveals the value; the memory is wiped on drop.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);
 
@@ -69,20 +70,33 @@ impl Token {
     }
 }
 
+impl Drop for Token {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Token(***)")
     }
 }
 
-pub trait TokenStore: Send + Sync {
-    fn get(&self) -> Option<Token>;
+pub trait TokenStore: std::fmt::Debug + Send + Sync {
+    fn get(&self) -> Result<Option<Token>, AppError>;
     fn set(&self, t: &str) -> Result<(), AppError>;
     fn clear(&self) -> Result<(), AppError>;
 }
 
 #[derive(Debug)]
 pub struct KeyringStore;
+
+fn keyring_error(e: keyring::Error) -> AppError {
+    match e {
+        keyring::Error::NoStorageAccess(_) => AppError::KeyringLocked,
+        e => AppError::Storage(format!("keyring: {e}")),
+    }
+}
 
 /// Runs a keyring call on its own thread: the secret-service backend starts a
 /// tokio runtime internally, which panics when called from inside another one.
@@ -92,7 +106,7 @@ fn on_thread<T: Send + 'static>(
     std::thread::spawn(f)
         .join()
         .map_err(|_| AppError::Storage("keyring: backend panicked".to_string()))?
-        .map_err(|e| AppError::Storage(format!("keyring: {e}")))
+        .map_err(keyring_error)
 }
 
 fn entry() -> Result<keyring::Entry, keyring::Error> {
@@ -100,24 +114,30 @@ fn entry() -> Result<keyring::Entry, keyring::Error> {
 }
 
 impl KeyringStore {
-    fn available() -> bool {
+    /// Only `PlatformFailure` (no D-Bus or secret service) means there is no keyring;
+    /// a locked store (`NoStorageAccess`) is still the keyring.
+    fn backend_missing() -> bool {
         let probe = std::thread::spawn(|| {
             matches!(
-                entry().and_then(|e| e.get_password()),
-                Ok(_) | Err(keyring::Error::NoEntry)
+                entry().and_then(|e| e.get_password().map(Zeroizing::new)),
+                Err(keyring::Error::PlatformFailure(_))
             )
         });
-        probe.join().unwrap_or(false)
+        probe.join().unwrap_or(true)
     }
 }
 
 impl TokenStore for KeyringStore {
-    fn get(&self) -> Option<Token> {
-        on_thread(|| entry()?.get_password()).ok().map(Token::new)
+    fn get(&self) -> Result<Option<Token>, AppError> {
+        on_thread(|| match entry()?.get_password() {
+            Ok(p) => Ok(Some(Token::new(p))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e),
+        })
     }
 
     fn set(&self, t: &str) -> Result<(), AppError> {
-        let t = t.to_owned();
+        let t = Zeroizing::new(t.to_owned());
         on_thread(move || entry()?.set_password(&t))
     }
 
@@ -143,10 +163,14 @@ impl FileStore {
 }
 
 impl TokenStore for FileStore {
-    fn get(&self) -> Option<Token> {
-        let raw = std::fs::read_to_string(&self.path).ok()?;
+    fn get(&self) -> Result<Option<Token>, AppError> {
+        let raw = match std::fs::read_to_string(&self.path) {
+            Ok(raw) => Zeroizing::new(raw),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(AppError::Storage(e.to_string())),
+        };
         let trimmed = raw.trim();
-        (!trimmed.is_empty()).then(|| Token::new(trimmed.to_string()))
+        Ok((!trimmed.is_empty()).then(|| Token::new(trimmed.to_string())))
     }
 
     fn set(&self, t: &str) -> Result<(), AppError> {
@@ -180,12 +204,26 @@ impl TokenStore for FileStore {
     }
 }
 
-pub fn token_store(dir: &Path) -> Box<dyn TokenStore> {
-    if KeyringStore::available() {
-        Box::new(KeyringStore)
-    } else {
-        Box::new(FileStore::new(dir))
+/// Moves a token between stores, deleting the source only after the target reads back identically.
+fn migrate_token(from: &dyn TokenStore, to: &dyn TokenStore) -> Result<(), AppError> {
+    let Some(token) = from.get()? else {
+        return Ok(());
+    };
+    to.set(token.expose())?;
+    if to.get()?.as_ref() != Some(&token) {
+        return Err(AppError::Storage("token read-back mismatch".to_string()));
     }
+    from.clear()
+}
+
+pub fn token_store(dir: &Path) -> Box<dyn TokenStore> {
+    if KeyringStore::backend_missing() {
+        return Box::new(FileStore::new(dir));
+    }
+    if let Err(e) = migrate_token(&FileStore::new(dir), &KeyringStore) {
+        tracing::warn!(error = %e, "token migration to keyring failed; keeping the file");
+    }
+    Box::new(KeyringStore)
 }
 
 #[cfg(test)]
@@ -224,9 +262,9 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(store.get().unwrap().expose(), "secret");
+        assert_eq!(store.get().unwrap().unwrap().expose(), "secret");
         store.clear().unwrap();
-        assert!(store.get().is_none());
+        assert!(store.get().unwrap().is_none());
     }
 
     #[test]
@@ -235,16 +273,86 @@ mod tests {
         assert!(!format!("{t:?}").contains("supersecret"));
         assert!(format!("{t:?}").contains("***"));
     }
-}
 
-#[cfg(test)]
-mod tokio_tests {
-    use super::*;
+    #[derive(Debug, Default)]
+    struct MemStore {
+        value: std::sync::Mutex<Option<String>>,
+        fail_set: bool,
+        garble: bool,
+    }
+
+    impl MemStore {
+        fn with(value: &str) -> Self {
+            Self {
+                value: Some(value.to_string()).into(),
+                ..Self::default()
+            }
+        }
+
+        fn raw(&self) -> Option<String> {
+            self.value.lock().unwrap().clone()
+        }
+    }
+
+    impl TokenStore for MemStore {
+        fn get(&self) -> Result<Option<Token>, AppError> {
+            let v = self.raw().map(|v| if self.garble { v + "x" } else { v });
+            Ok(v.map(Token::new))
+        }
+
+        fn set(&self, t: &str) -> Result<(), AppError> {
+            if self.fail_set {
+                return Err(AppError::KeyringLocked);
+            }
+            *self.value.lock().unwrap() = Some(t.to_string());
+            Ok(())
+        }
+
+        fn clear(&self) -> Result<(), AppError> {
+            *self.value.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn migration_moves_token_and_clears_source() {
+        let (from, to) = (MemStore::with("secret"), MemStore::default());
+        migrate_token(&from, &to).unwrap();
+        assert_eq!(to.raw().as_deref(), Some("secret"));
+        assert_eq!(from.raw(), None);
+    }
+
+    #[test]
+    fn migration_keeps_source_when_target_set_fails() {
+        let from = MemStore::with("secret");
+        let to = MemStore {
+            fail_set: true,
+            ..MemStore::default()
+        };
+        assert!(migrate_token(&from, &to).is_err());
+        assert_eq!(from.raw().as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn migration_keeps_source_when_read_back_differs() {
+        let from = MemStore::with("secret");
+        let to = MemStore {
+            garble: true,
+            ..MemStore::default()
+        };
+        assert!(migrate_token(&from, &to).is_err());
+        assert_eq!(from.raw().as_deref(), Some("secret"));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn token_store_does_not_panic_inside_tokio_runtime() {
+        if KeyringStore::backend_missing() {
+            eprintln!("skipping: no secret service available");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let store = token_store(dir.path());
+        assert_eq!(format!("{store:?}"), "KeyringStore");
         let _ = store.get();
     }
 }

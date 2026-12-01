@@ -12,6 +12,8 @@ pub enum AppError {
     Upstream(String),
     #[error("storage error: {0}")]
     Storage(String),
+    #[error("keyring is locked")]
+    KeyringLocked,
 }
 
 impl AppError {
@@ -23,6 +25,7 @@ impl AppError {
             AppError::InvalidRequest(_) => "invalid_request",
             AppError::Upstream(_) => "upstream",
             AppError::Storage(_) => "storage",
+            AppError::KeyringLocked => "keyring_locked",
         }
     }
 }

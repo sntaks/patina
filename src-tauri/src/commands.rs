@@ -11,6 +11,7 @@ use patina_core::model::{
 use patina_core::providers::{embed_url, provider, providers};
 use patina_core::settings::{self, Settings, Token, TokenStore};
 use patina_core::tmdb::{TmdbClient, page_layout};
+use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, State, UriSchemeContext, UriSchemeResponder};
 use tauri_plugin_opener::OpenerExt;
@@ -239,10 +240,28 @@ pub async fn token_set(state: State<'_, AppState>, token: String) -> Result<(), 
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenStatus {
+    Connected,
+    Missing,
+    Locked,
+}
+
 #[tauri::command]
-pub async fn token_status(state: State<'_, AppState>) -> Result<bool, AppError> {
+pub async fn token_status(state: State<'_, AppState>) -> Result<TokenStatus, AppError> {
     let tokens = state.tokens.clone();
-    blocking(move || Ok(tokens.get().is_some())).await
+    let tmdb = state.tmdb.clone();
+    blocking(move || match tokens.get() {
+        Ok(Some(token)) => {
+            tmdb.set_token(Some(token));
+            Ok(TokenStatus::Connected)
+        }
+        Ok(None) => Ok(TokenStatus::Missing),
+        Err(AppError::KeyringLocked) => Ok(TokenStatus::Locked),
+        Err(e) => Err(e),
+    })
+    .await
 }
 
 #[tauri::command]

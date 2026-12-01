@@ -44,7 +44,7 @@
         toastError(e);
       });
     tokenStatus()
-      .then((ok) => (connected = ok))
+      .then((status) => (connected = status === "connected"))
       .catch(toastError);
     return () => clearTimeout(savedTimer);
   });
