@@ -117,7 +117,7 @@ export interface Inset {
 }
 
 export type AppErrorKind =
-  "network" | "tmdb" | "no_token" | "invalid_request" | "upstream" | "storage";
+  "network" | "tmdb" | "no_token" | "invalid_request" | "upstream" | "storage" | "keyring_locked";
 
 export interface AppError {
   kind: AppErrorKind;
@@ -182,7 +182,8 @@ export const settingsSet = (settings: Settings) =>
   invoke<void>("settings_set", { settings });
 
 export const tokenSet = (token: string) => invoke<void>("token_set", { token });
-export const tokenStatus = () => invoke<boolean>("token_status");
+export type TokenStatus = "connected" | "missing" | "locked";
+export const tokenStatus = () => invoke<TokenStatus>("token_status");
 export const tokenClear = () => invoke<void>("token_clear");
 
 /** Bytes freed across cached responses and images. */

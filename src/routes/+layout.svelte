@@ -15,18 +15,34 @@
 
   // Hold the app until the token check resolves, so Home never flashes before onboarding.
   let ready = $state(false);
+  let locked = $state(false);
+  let checking = $state(false);
 
-  onMount(() => {
-    tokenStatus()
-      .then(async (ok) => {
-        if (!ok && !page.url.pathname.startsWith("/onboarding")) await goto("/onboarding", { replaceState: true });
-      })
-      .catch(toastError)
-      .finally(() => (ready = true));
-  });
+  async function checkToken() {
+    checking = true;
+    try {
+      const status = await tokenStatus();
+      locked = status === "locked";
+      if (status === "missing" && !page.url.pathname.startsWith("/onboarding")) {
+        await goto("/onboarding", { replaceState: true });
+      }
+    } catch (e) {
+      toastError(e);
+    } finally {
+      checking = false;
+      ready = true;
+    }
+  }
+
+  onMount(checkToken);
 </script>
 
-{#if ready}
+{#if ready && locked}
+  <main class="locked">
+    <p>Your keyring is locked. Unlock it to use your saved TMDB token.</p>
+    <button class="btn btn-play" onclick={checkToken} disabled={checking}>Try again</button>
+  </main>
+{:else if ready}
   {#if !bare}
     <Nav />
   {/if}
@@ -36,3 +52,19 @@
   {/if}
 {/if}
 <Toast />
+
+<style>
+  .locked {
+    min-height: 100vh;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: var(--s5);
+    padding: var(--s7) var(--s5);
+    text-align: center;
+    color: var(--muted);
+  }
+  .locked p {
+    margin: 0;
+  }
+</style>

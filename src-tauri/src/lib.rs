@@ -247,7 +247,10 @@ fn build_state(app: &AppHandle) -> Result<commands::AppState, Box<dyn std::error
         }),
     )?;
     let (store, client) = (tokens.clone(), tmdb.clone());
-    tauri::async_runtime::spawn_blocking(move || client.set_token(store.get()));
+    tauri::async_runtime::spawn_blocking(move || match store.get() {
+        Ok(token) => client.set_token(token),
+        Err(e) => tracing::warn!(error = %e, "could not load the saved token"),
+    });
 
     Ok(commands::AppState {
         tmdb,

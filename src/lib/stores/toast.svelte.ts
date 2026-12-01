@@ -35,6 +35,8 @@ export function errorMessage(e: unknown): string {
       return "TMDB sent something Patina didn't understand. Try again later.";
     case "storage":
       return "Patina couldn't read or write its local data.";
+    case "keyring_locked":
+      return "Your keyring is locked. Unlock it and try again.";
     default:
       return e.message;
   }
