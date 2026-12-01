@@ -347,8 +347,8 @@ impl TmdbClient {
 async fn send(inner: &Inner, token: &Token, path: &str, query: &Query) -> Result<Value, AppError> {
     let secret = token.expose();
     let bearer = secret.starts_with("eyJ");
-    let mut url =
-        Url::parse(&format!("{BASE_URL}{path}")).map_err(|e| AppError::Upstream(e.to_string()))?;
+    let mut url = Url::parse(&format!("{BASE_URL}{path}"))
+        .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.extend_pairs(query.iter().map(|(k, v)| (k.as_str(), v.as_str())));
@@ -373,7 +373,13 @@ async fn send(inner: &Inner, token: &Token, path: &str, query: &Query) -> Result
             status: status.as_u16(),
         });
     }
-    resp.json::<Value>().await.map_err(net)
+    resp.json::<Value>().await.map_err(|e| {
+        if e.is_decode() {
+            AppError::Upstream(e.without_url().to_string())
+        } else {
+            net(e)
+        }
+    })
 }
 
 #[cfg(test)]
