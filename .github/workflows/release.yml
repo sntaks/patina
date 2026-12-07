@@ -43,11 +43,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
-              --title "Patina $TAG" --generate-notes
+          # Reuse a release left by an earlier run of this tag; otherwise create the draft.
+          # The id comes from the create response: the releases list can lag behind a new draft.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f name="Patina $TAG" \
+              -F draft=true -F generate_release_notes=true --jq .id)
           fi
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
+          if [ -z "$id" ]; then echo "::error::Could not find or create the release for $TAG"; exit 1; fi
           echo "release_id=$id" >> "$GITHUB_OUTPUT"
 
   build:
