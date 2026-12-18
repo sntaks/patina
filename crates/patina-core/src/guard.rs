@@ -7,8 +7,13 @@ use crate::providers::Provider;
 
 /// Extra hosts each provider needs beyond its base host, keyed by provider key.
 /// Filled from the Task 2 spike results (`docs/spike-results.md`).
-const EXTRA_HOSTS: &[(&str, &[&str])] =
-    &[("vidfast", &["vidfast.vc"]), ("vidsrc_mov", &["vidsrc.sh"])];
+/// `stellarconductornexus.com` is the player host vidsrc_mov and vsembed share;
+/// allowed after the 2026-12-18 Android probe showed both play with it.
+const EXTRA_HOSTS: &[(&str, &[&str])] = &[
+    ("vidfast", &["vidfast.vc"]),
+    ("vidsrc_mov", &["vidsrc.sh", "stellarconductornexus.com"]),
+    ("vsembed", &["stellarconductornexus.com"]),
+];
 
 /// Label-aligned suffix match: `cdn.vixsrc.to` matches `vixsrc.to`,
 /// `evilvixsrc.to` and `vixsrc.to.evil.com` do not.
@@ -89,8 +94,21 @@ mod tests {
 
     #[test]
     fn allowlist_strips_www() {
-        let hosts = allowlist_for(provider("vidking").unwrap());
-        assert_eq!(hosts[0], "vidking.net");
-        assert!(host_allowed("www.vidking.net", &hosts));
+        let p = Provider {
+            base_url: "https://www.example.org",
+            ..*provider("vidcore").unwrap()
+        };
+        let hosts = allowlist_for(&p);
+        assert_eq!(hosts[0], "example.org");
+        assert!(host_allowed("www.example.org", &hosts));
+    }
+
+    #[test]
+    fn shared_player_host_only_for_its_providers() {
+        let shared = "player.stellarconductornexus.com";
+        for key in ["vidsrc_mov", "vsembed"] {
+            assert!(host_allowed(shared, &allowlist_for(provider(key).unwrap())));
+        }
+        assert!(!host_allowed(shared, &allowlist_for(provider("vidcore").unwrap())));
     }
 }

@@ -6,11 +6,10 @@ export const PROVIDER_NAMES: Record<string, string> = {
   vidfast: "VidFast",
   vidsrc_mov: "VidSrc.mov",
   vsembed: "VSEmbed",
-  vidking: "VidKing",
 };
 
-/** Per docs/spike-results.md: ads only, or the domain doesn't resolve. */
-const UNRELIABLE = new Set(["vidsrc_mov", "vsembed", "vidking"]);
+/** Per docs/spike-results.md: their shared player host may rotate. */
+const UNRELIABLE = new Set(["vidsrc_mov", "vsembed"]);
 
 export function providerLabel(key: string): string {
   const name = PROVIDER_NAMES[key] ?? key;
