@@ -15,7 +15,7 @@
     type MediaKind,
   } from "$lib/api";
   import { play } from "$lib/browse";
-  import { formatRuntime } from "$lib/format";
+  import { formatRelease, formatRuntime } from "$lib/format";
   import { errorMessage, toastError } from "$lib/stores/toast.svelte";
   import EpisodeList from "./EpisodeList.svelte";
   import Icon from "./Icon.svelte";
@@ -30,6 +30,14 @@
   });
 
   let dialog = $state<HTMLDialogElement>();
+  let playBtn = $state<HTMLButtonElement>();
+
+  // A remote starts on Play, not on Close (where showModal puts focus before the details load).
+  $effect(() => {
+    if (!playBtn || !dialog?.open || !document.documentElement.hasAttribute("data-remote")) return;
+    const a = document.activeElement;
+    if (a === dialog || a?.matches(".x")) playBtn.focus({ preventScroll: true });
+  });
   let scroller = $state<HTMLElement>();
 
   let details = $state<Details | null>(null);
@@ -228,7 +236,8 @@
           <h2 class="title">{c.title}</h2>
           <div class="meta">
             {#if c.rating > 0}<span class="score">★ {c.rating.toFixed(1)}</span>{/if}
-            {#if c.year}<span>{c.year}</span>{/if}
+            <!-- Movies show their release date here; TV dates live on each episode. -->
+            {#if c.media === "movie" && formatRelease(c)}<span>{formatRelease(c)}</span>{/if}
             {#if c.media === "movie" && details.runtime}<span>{formatRuntime(details.runtime)}</span>{/if}
             {#if c.media === "tv" && realSeasons.length}
               <span>{realSeasons.length} {realSeasons.length === 1 ? "season" : "seasons"}</span>
@@ -237,7 +246,7 @@
           </div>
           <div class="actions">
             {#if canPlay}
-              <button class="btn btn-play" onclick={playMain}><Icon name="play" />{playLabel}</button>
+              <button class="btn btn-play" bind:this={playBtn} onclick={playMain}><Icon name="play" />{playLabel}</button>
             {/if}
             <button class="btn btn-quiet" aria-pressed={inList} onclick={toggleList}>
               <Icon name={inList ? "check" : "plus"} />My List

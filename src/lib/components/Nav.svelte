@@ -211,6 +211,12 @@
     display: none;
   }
 
+  @media (pointer: coarse) {
+    .links a {
+      padding: 11px 16px;
+    }
+  }
+
   @media (max-width: 599px) {
     .nav {
       gap: var(--s3);

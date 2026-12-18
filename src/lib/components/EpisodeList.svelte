@@ -3,7 +3,7 @@
   import { getSeason, img, type ContinueEntry, type Season, type SeasonSummary } from "$lib/api";
   import { play } from "$lib/browse";
   import { gridNav } from "$lib/focus";
-  import { formatRuntime } from "$lib/format";
+  import { formatRelease, formatRuntime } from "$lib/format";
   import { errorMessage } from "$lib/stores/toast.svelte";
 
   let {
@@ -127,6 +127,7 @@
                 {#if isCurrent(season.number, ep.number)}<span class="mark">Now playing</span>
                 {:else if isResume(season.number, ep.number)}<span class="mark">Continue</span>{/if}
               </b>
+              {#if ep.air_date}<span class="aired">{formatRelease({ release_date: ep.air_date, year: null })}</span>{/if}
               {#if ep.overview}<small id="ep-{season.number}-{ep.number}">{ep.overview}</small>{/if}
             </div>
             <span class="rt">{ep.runtime ? formatRuntime(ep.runtime) : ""}</span>
@@ -231,6 +232,12 @@
     color: var(--accent-hi);
     font-size: var(--fs-xs);
     font-weight: 650;
+  }
+  .aired {
+    display: block;
+    margin-top: 2px;
+    color: var(--faint);
+    font-size: var(--fs-xs);
   }
   small {
     display: -webkit-box;

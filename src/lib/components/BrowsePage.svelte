@@ -449,6 +449,7 @@
     .chips {
       flex-wrap: nowrap;
       overflow-x: auto;
+      overflow-y: hidden;
       scrollbar-width: none;
       overscroll-behavior-x: contain;
     }

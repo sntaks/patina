@@ -289,6 +289,7 @@ mod tests {
             media: MediaKind::Movie,
             title: format!("C{id}"),
             year: Some(2020),
+            release_date: Some("2020-05-01".into()),
             poster: Some("/p.jpg".into()),
             backdrop: None,
             rating: 7.5,
@@ -402,6 +403,19 @@ mod tests {
             .unwrap();
         let list = lib.watchlist().unwrap();
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1]);
+    }
+
+    #[test]
+    fn watchlist_rows_saved_before_release_date_still_load() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.watchlist_add_at(&card(1), 100).unwrap();
+        let old = r#"{"id":1,"media":"movie","title":"C1","year":2020,"poster":null,"backdrop":null,"rating":7.5,"genre_ids":[],"rank":null}"#;
+        lock(&lib.conn)
+            .execute("UPDATE watchlist SET card_json = ?1 WHERE tmdb_id = 1", [old])
+            .unwrap();
+        let list = lib.watchlist().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].release_date, None);
     }
 
     #[test]
