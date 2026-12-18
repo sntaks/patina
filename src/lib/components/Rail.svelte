@@ -161,6 +161,8 @@
     padding: var(--s3) var(--gutter) var(--panel-room);
     position: relative;
     overflow-x: auto;
+    /* Only sideways: a vertical swipe over a rail must scroll the page, not the rail. */
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
@@ -220,6 +222,11 @@
     .row > :global(*) {
       scroll-snap-align: start;
     }
+  }
+  /* TV remotes show the focused card's panel, so they need its room back. */
+  :global(html[data-remote]) .rail {
+    --panel-room: 116px;
+    margin-bottom: -64px;
   }
   @media (max-width: 599px) {
     .rail {

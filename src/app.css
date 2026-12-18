@@ -76,6 +76,29 @@
   color-scheme: dark;
 }
 
+/* TV remotes (no pointer, set by $lib/remote): stay inside the overscan-safe area and make focus unmissable from the sofa. */
+:root[data-remote] {
+  scrollbar-width: none;
+  --safe-top: max(27px, env(safe-area-inset-top, 0px));
+  --safe-bottom: max(27px, env(safe-area-inset-bottom, 0px));
+}
+:root[data-remote] :focus-visible {
+  outline: 3px solid var(--accent-hi);
+  outline-offset: 4px;
+}
+:root[data-remote] .btn:focus-visible,
+:root[data-remote] .icon-btn:focus-visible {
+  transform: scale(1.06);
+}
+
+/* Touch screens: 44px targets for the small icon buttons. */
+@media (pointer: coarse) {
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* Phones: tighter gutters and type, a bottom tab bar under the content. */
 @media (max-width: 599px) {
   :root {

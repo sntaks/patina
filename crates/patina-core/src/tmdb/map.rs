@@ -37,6 +37,9 @@ pub(crate) fn card_from(v: &Value, default_kind: Option<MediaKind>) -> Option<Ca
         media,
         title: str_of(v, title_key)?.to_owned(),
         year: str_of(v, date_key).and_then(year_of),
+        release_date: str_of(v, date_key)
+            .filter(|d| d.len() == 10 && year_of(d).is_some())
+            .map(str::to_owned),
         poster: non_empty(v, "poster_path"),
         backdrop: non_empty(v, "backdrop_path"),
         rating: v.get("vote_average").and_then(Value::as_f64).unwrap_or(0.0) as f32,
@@ -269,6 +272,8 @@ mod tests {
         assert_eq!(c.rating, 0.0);
         let m = &cards[0];
         assert_eq!(m.year, Some(1999));
+        assert_eq!(m.release_date.as_deref(), Some("1999-03-30"));
+        assert!(cards.iter().all(|c| c.release_date.as_deref() != Some("")));
         assert_eq!(m.poster.as_deref(), Some("/m.jpg"));
         assert_eq!(m.genre_ids, vec![28, 878]);
     }

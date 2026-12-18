@@ -23,6 +23,10 @@ pub struct Card {
     pub media: MediaKind,
     pub title: String,
     pub year: Option<u16>,
+    /// Full `YYYY-MM-DD` release (movie) or first-air (TV) date. Absent in
+    /// watchlist rows saved before it existed.
+    #[serde(default)]
+    pub release_date: Option<String>,
     pub poster: Option<String>,
     pub backdrop: Option<String>,
     pub rating: f32,

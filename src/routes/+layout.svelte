@@ -4,6 +4,7 @@
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { tokenStatus } from "$lib/api";
+  import { startRemoteNav } from "$lib/remote";
   import DetailsModal from "$lib/components/DetailsModal.svelte";
   import Nav from "$lib/components/Nav.svelte";
   import Toast from "$lib/components/Toast.svelte";
@@ -36,6 +37,7 @@
   }
 
   onMount(checkToken);
+  onMount(startRemoteNav);
 
   // While anything scrolls, cards ignore the pointer, so posters sliding under a still
   // cursor don't scale, open their panel or start a dwell timer on every frame.

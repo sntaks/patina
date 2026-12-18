@@ -31,6 +31,8 @@ export interface Card {
   media: MediaKind;
   title: string;
   year: number | null;
+  /** YYYY-MM-DD release (movie) or first-air (TV) date; null in old My List rows. */
+  release_date: string | null;
   poster: string | null;
   backdrop: string | null;
   rating: number;
