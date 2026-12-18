@@ -67,9 +67,28 @@
   --t-med: 200ms;
   --t-slow: 250ms;
 
-  --nav-h: 64px;
+  /* Bars grow by the system insets (notch, status bar, gesture bar); 0 on desktop. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --nav-h: calc(64px + var(--safe-top));
+  --tabs-h: 0px;
 
   color-scheme: dark;
+}
+
+/* Phones: tighter gutters and type, a bottom tab bar under the content. */
+@media (max-width: 599px) {
+  :root {
+    --gutter: 16px;
+    --nav-h: calc(56px + var(--safe-top));
+    --tabs-h: calc(64px + var(--safe-bottom));
+    --fs-xl: 22px;
+    --fs-display: clamp(34px, 10.5vw, 48px);
+  }
+  /* Only pages that show the tab bar (not the player or onboarding). */
+  body:has(.tabs) {
+    padding-bottom: var(--tabs-h);
+  }
 }
 
 *,

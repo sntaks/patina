@@ -187,4 +187,27 @@
   .remove:focus-visible {
     opacity: 1;
   }
+
+  /* Touch can't reveal on hover: Resume and Remove stay visible, and Remove grows to a finger's size. */
+  @media (hover: none), (pointer: coarse) {
+    .card:hover {
+      transform: none;
+      box-shadow: none;
+    }
+    .round,
+    .remove {
+      opacity: 1;
+    }
+    .remove {
+      width: 36px;
+      height: 36px;
+      right: var(--s1);
+      top: var(--s1);
+    }
+  }
+  @media (max-width: 599px) {
+    .card {
+      width: 240px;
+    }
+  }
 </style>

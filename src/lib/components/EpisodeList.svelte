@@ -265,4 +265,18 @@
     padding: var(--s5) 0;
     color: var(--muted);
   }
+
+  @media (max-width: 599px) {
+    .eps {
+      padding: 0 var(--s2) var(--s6);
+    }
+    .ep {
+      grid-template-columns: 20px 112px 1fr auto;
+      gap: var(--s3);
+    }
+    img,
+    .still {
+      width: 112px;
+    }
+  }
 </style>

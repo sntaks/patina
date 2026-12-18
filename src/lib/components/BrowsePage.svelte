@@ -436,4 +436,41 @@
       opacity: 0.55;
     }
   }
+
+  @media (max-width: 599px) {
+    .hero-skel {
+      height: min(74vh, 600px);
+      min-height: 460px;
+    }
+    main.overlap {
+      margin-top: 0;
+    }
+    /* One swipeable row of genres instead of four wrapped lines. */
+    .chips {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      overscroll-behavior-x: contain;
+    }
+    .chips::-webkit-scrollbar {
+      display: none;
+    }
+    .chip {
+      flex: 0 0 auto;
+      height: 38px;
+    }
+    .back {
+      height: 38px;
+    }
+    .skel.poster {
+      width: 116px;
+    }
+    .skel.wide {
+      width: 240px;
+    }
+    .skel.ranked {
+      width: 104px;
+      margin-left: 40px;
+    }
+  }
 </style>

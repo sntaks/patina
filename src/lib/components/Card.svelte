@@ -31,7 +31,9 @@
       .catch(() => {});
   }
 
-  function enter() {
+  // Touch has no hover: a held finger must not open the panel; a tap opens details.
+  function enter(e: PointerEvent) {
+    if (e.pointerType !== "mouse") return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       active = true;
@@ -245,5 +247,22 @@
   .score {
     color: var(--brass);
     font-weight: 650;
+  }
+
+  @media (max-width: 599px) {
+    .item {
+      width: var(--card-w, 116px);
+    }
+    .card {
+      width: var(--card-w, 116px);
+    }
+    .item.ranked {
+      --card-w: 104px;
+    }
+    .rank {
+      font-size: 128px;
+      -webkit-text-stroke-width: 2px;
+      margin-right: -16px;
+    }
   }
 </style>

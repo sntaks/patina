@@ -1,5 +1,5 @@
 <script lang="ts">
-  type Name = "play" | "info" | "plus" | "check" | "search" | "gear" | "close" | "back" | "external" | "up" | "down" | "episodes";
+  type Name = "play" | "info" | "plus" | "check" | "search" | "gear" | "close" | "back" | "external" | "up" | "down" | "episodes" | "home" | "film" | "tv" | "bookmark";
   let { name }: { name: Name } = $props();
 </script>
 
@@ -30,6 +30,14 @@
     <path d="m6 15 6-6 6 6" />
   {:else if name === "down"}
     <path d="m6 9 6 6 6-6" />
+  {:else if name === "home"}
+    <path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" />
+  {:else if name === "film"}
+    <rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4" />
+  {:else if name === "tv"}
+    <rect x="3" y="6" width="18" height="12" rx="2" /><path d="m9 2 3 4 3-4" />
+  {:else if name === "bookmark"}
+    <path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z" />
   {:else if name === "episodes"}
     <rect x="3" y="5" width="13" height="10" rx="1.5" /><path d="M7 19h13M20 8v11" />
   {/if}
