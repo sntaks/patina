@@ -14,7 +14,7 @@ pub struct Provider {
 
 /// Ordered by availability from the Task 2 spike (docs/spike-results.md):
 /// working providers first.
-static PROVIDERS: [Provider; 7] = [
+static PROVIDERS: [Provider; 6] = [
     Provider {
         key: "vidcore",
         name: "VidCore",
@@ -62,14 +62,6 @@ static PROVIDERS: [Provider; 7] = [
         movie_path: "/embed/movie/{id}",
         tv_path: "/embed/tv/{id}/{season}/{episode}",
         params: &[],
-    },
-    Provider {
-        key: "vidking",
-        name: "VidKing",
-        base_url: "https://www.vidking.net",
-        movie_path: "/embed/movie/{id}",
-        tv_path: "/embed/tv/{id}/{season}/{episode}",
-        params: &[("color", ACCENT_HEX), ("autoPlay", "false")],
     },
 ];
 
@@ -164,10 +156,10 @@ mod tests {
     }
 
     #[test]
-    fn vidking_tv_url() {
+    fn vidfast_tv_url() {
         assert_eq!(
-            url("vidking", &tv(1399, Some(1), Some(1))).unwrap(),
-            format!("https://www.vidking.net/embed/tv/1399/1/1?color={ACCENT_HEX}&autoPlay=false")
+            url("vidfast", &tv(1399, Some(1), Some(1))).unwrap(),
+            format!("https://vidfast.pro/tv/1399/1/1?theme={ACCENT_HEX}&autoPlay=false")
         );
     }
 
@@ -220,7 +212,6 @@ mod tests {
                 "vidfast",
                 "vidsrc_mov",
                 "vsembed",
-                "vidking"
             ]
         );
         assert!(provider("nope").is_none());

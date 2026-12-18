@@ -22,6 +22,13 @@ At least one provider plays, so `PlayMode::Embedded` stays the default.
 | vsembed | No | — | — | `vsembed.ru` | `stellarconductornexus.com`, trackers | None |
 | vidking | No: `www.vidking.net` did not resolve (DNS failure on the owner's network) | — | — | — | — | — |
 
+### Update 2026-12-18
+
+- vidsrc_mov and vsembed both load their player from `stellarconductornexus.com`. The guard now allows that host for these two providers only, and the player capability covers it.
+- Evidence: an Android WebView probe on the owner's phone. With the host allowed, both played The Matrix with sound and seeking. vidsrc_mov showed closable in-page ads.
+- Both stay marked unreliable in the UI, because the host may rotate.
+- vidking was removed: `www.vidking.net` still fails DNS. Saved settings that list it are migrated on load.
+
 ## Progress message format (vidcore, vixsrc)
 
 Both post the same shape to the top frame, so a single parser covers them:

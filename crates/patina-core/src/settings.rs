@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::AppError;
-use crate::providers::providers;
+use crate::providers::{provider, providers};
 
 const SERVICE: &str = "dev.patina.app";
 const USER: &str = "tmdb";
@@ -43,10 +43,34 @@ fn settings_path(dir: &Path) -> PathBuf {
 }
 
 pub fn load(dir: &Path) -> Settings {
-    std::fs::read_to_string(settings_path(dir))
+    let mut s: Settings = std::fs::read_to_string(settings_path(dir))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    s.forget_removed_providers();
+    s
+}
+
+impl Settings {
+    /// Saved settings can name providers that were removed since; drop them
+    /// and add new ones at the end, so the settings stay valid and savable.
+    fn forget_removed_providers(&mut self) {
+        let mut order: Vec<String> = Vec::new();
+        for key in &self.provider_order {
+            if provider(key).is_some() && !order.contains(key) {
+                order.push(key.clone());
+            }
+        }
+        for p in providers() {
+            if !order.iter().any(|k| k == p.key) {
+                order.push(p.key.to_string());
+            }
+        }
+        self.provider_order = order;
+        if provider(&self.default_provider).is_none() {
+            self.default_provider = self.provider_order[0].clone();
+        }
+    }
 }
 
 pub fn save(dir: &Path, s: &Settings) -> Result<(), AppError> {
@@ -242,12 +266,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("settings.json"),
-            r#"{"default_provider":"x","hero_trailer":true,"auto_next_secs":5}"#,
+            r#"{"default_provider":"vidrock","hero_trailer":true,"auto_next_secs":5}"#,
         )
         .unwrap();
         let s = load(dir.path());
-        assert_eq!(s.default_provider, "x");
+        assert_eq!(s.default_provider, "vidrock");
         assert_eq!(s.auto_next_secs, 5);
+    }
+
+    #[test]
+    fn removed_provider_is_dropped_from_saved_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"default_provider":"gone","provider_order":["vsembed","gone","vidcore","vsembed"]}"#,
+        )
+        .unwrap();
+        let s = load(dir.path());
+        let all: Vec<&str> = providers().iter().map(|p| p.key).collect();
+        assert_eq!(s.provider_order[..2], ["vsembed", "vidcore"]);
+        let mut got: Vec<&str> = s.provider_order.iter().map(String::as_str).collect();
+        got.sort_unstable();
+        let mut want = all.clone();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        assert_eq!(s.default_provider, "vsembed");
     }
 
     #[test]
