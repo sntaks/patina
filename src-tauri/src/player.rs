@@ -7,7 +7,7 @@ use patina_core::error::AppError;
 use patina_core::guard::{host_allowed, navigation_allowed};
 use patina_core::model::MediaKind;
 use patina_core::progress::{self, Progress, ProgressEvent};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,17 +65,26 @@ fn reveal<R: Runtime>(webview: &Webview<R>, generation: u64, why: &str) {
     tracing::info!(why, "player revealed");
 }
 
-/// Runs in every frame. Sub-frames forward Esc and pointer activity to the top
-/// frame; the top frame forwards those plus provider postMessage payloads to Rust.
-const INIT_SCRIPT: &str = r#"
+/// WebKitGTK's ManagedMediaSource throws InvalidStateError on append after a
+/// seek, so hls.js-based players (vixsrc's JW Player) go black. Hiding it
+/// makes hls.js use classic MediaSource, which seeks correctly. Desktop only:
+/// Android's WebView is Chromium.
+#[cfg(desktop)]
+const MMS_FIX_SCRIPT: &str = r#"
 (() => {
-  // WebKitGTK's ManagedMediaSource throws InvalidStateError on append after a
-  // seek, so hls.js-based players (vixsrc's JW Player) go black. Hiding it
-  // makes hls.js use classic MediaSource, which seeks correctly.
   try { delete window.ManagedMediaSource; } catch (_) {}
   if (window.ManagedMediaSource) {
     try { Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true, writable: true }); } catch (_) {}
   }
+})();
+"#;
+
+/// Runs in every frame. Sub-frames forward Esc and pointer activity to the top
+/// frame; the top frame forwards those plus provider postMessage payloads to
+/// Rust, through Tauri IPC on desktop or the `patinaBridge` message listener
+/// the Android player injects into the provider's own origins.
+pub const INIT_SCRIPT: &str = r#"
+(() => {
   const isTop = window.top === window;
   const toTop = (kind) => { try { window.top.postMessage({ __patina: kind }, '*'); } catch (_) {} };
   // Popup blocker: ad overlays keep swallowing clicks until window.open
@@ -95,18 +104,23 @@ const INIT_SCRIPT: &str = r#"
     }, writable: false, configurable: false });
   } catch (_) {}
   let lastMove = 0;
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') toTop('esc'); }, true);
-  window.addEventListener('pointermove', () => {
+
+  const active = () => {
     const now = Date.now();
     if (now - lastMove > 1000) { lastMove = now; toTop('active'); }
-  }, true);
+  };
+  window.addEventListener('pointermove', active, true);
+  window.addEventListener('pointerdown', active, true);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') toTop('esc'); else active(); }, true);
   const fsChange = () => toTop((document.fullscreenElement || document.webkitFullscreenElement) ? 'fs-enter' : 'fs-exit');
   document.addEventListener('fullscreenchange', fsChange, true);
   document.addEventListener('webkitfullscreenchange', fsChange, true);
   if (!isTop) return;
   const send = (payload) => {
     const ipc = window.__TAURI_INTERNALS__;
-    if (ipc) ipc.invoke('player_event', { payload }).catch(() => {});
+    if (ipc) { ipc.invoke('player_event', { payload }).catch(() => {}); return; }
+    const bridge = window.patinaBridge;
+    if (bridge) { try { bridge.postMessage(JSON.stringify(payload)); } catch (_) {} }
   };
   const CONTROLS = ['esc', 'active', 'fs-enter', 'fs-exit', 'popup'];
   const lastByType = new Map();
@@ -140,7 +154,7 @@ const INIT_SCRIPT: &str = r#"
 /// converts using `css_width` and sizes the player from the real window.
 /// `bottom` reserves a strip below the player (the auto-next card) and
 /// `right` a column beside it (the episodes panel).
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct Inset {
     pub top: f64,
     pub css_width: f64,
@@ -259,6 +273,7 @@ pub fn open<R: Runtime>(
     let blank = url::Url::parse("about:blank").expect("static url");
     let builder = WebviewBuilder::new(PLAYER_LABEL, WebviewUrl::External(blank))
         .background_color(PLAYER_BG)
+        .initialization_script_for_all_frames(MMS_FIX_SCRIPT)
         .initialization_script_for_all_frames(INIT_SCRIPT)
         // Hidden until the provider page has loaded, so its first unstyled paints never show.
         .on_page_load(move |wv, p| {
@@ -506,32 +521,18 @@ fn set_fullscreen<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, on: bool) 
     }
 }
 
-/// Android has no child webviews (`add_child` is desktop-only), so embedded
-/// playback is unavailable there until the native player plugin lands; the
-/// watch page shows the error with its Open in browser fallback.
-#[cfg(mobile)]
-pub fn open<R: Runtime>(
-    _app: &AppHandle<R>,
-    _url: String,
-    _allow: Vec<String>,
-    _inset: Inset,
-) -> Result<(), AppError> {
-    Err(AppError::InvalidRequest(
-        "Embedded playback isn't available on Android yet. Use Open in browser.".to_string(),
-    ))
-}
-
+/// Android places the player itself (`crate::android`); window-driven refits
+/// and window fullscreen don't apply there.
 #[cfg(mobile)]
 pub fn fit<R: Runtime>(_app: &AppHandle<R>, _inset: Option<Inset>) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Android's player goes fullscreen natively (`onShowCustomView`), so only
+/// Esc and activity pings matter, and both reach the UI.
 #[cfg(mobile)]
-pub fn close<R: Runtime>(_app: &AppHandle<R>) {}
-
-#[cfg(mobile)]
-pub fn control<R: Runtime>(_app: &AppHandle<R>, _c: Control) -> bool {
-    false
+pub fn control<R: Runtime>(_app: &AppHandle<R>, c: Control) -> bool {
+    matches!(c, Control::Esc | Control::Active)
 }
 
 /// Progress is written to the library at most this often (plus on pause/end).

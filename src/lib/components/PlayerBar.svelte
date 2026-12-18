@@ -138,11 +138,11 @@
     position: fixed;
     inset: 0 0 auto 0;
     z-index: 10;
-    height: 48px;
+    height: calc(48px + var(--safe-top));
     display: flex;
     align-items: center;
     gap: var(--s3);
-    padding: 0 var(--s4) 0 var(--s2);
+    padding: var(--safe-top) var(--s4) 0 var(--s2);
     background: var(--bg);
     border-bottom: 1px solid var(--line);
     transition:

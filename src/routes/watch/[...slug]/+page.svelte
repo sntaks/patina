@@ -85,6 +85,22 @@
   let countdown = $state(false);
   let panelOpen = $state(false);
   let width = $state(typeof window === "undefined" ? 0 : window.innerWidth);
+  /** System-bar insets on edge-to-edge Android (0 on desktop): the bar sits below the
+   * status bar and the player ends above the navigation bar, so its controls stay reachable. */
+  const safeTop = typeof document === "undefined" ? 0 : measureSafe("--safe-top");
+  const safeBottom = typeof document === "undefined" ? 0 : measureSafe("--safe-bottom");
+  const barH = BAR_H + safeTop;
+  /** The episodes panel never outgrows a phone's width. */
+  const panelW = $derived(Math.min(PANEL_W, width));
+
+  function measureSafe(prop: "--safe-top" | "--safe-bottom"): number {
+    const probe = document.createElement("div");
+    probe.style.cssText = `position:fixed;visibility:hidden;padding-top:var(${prop})`;
+    document.body.append(probe);
+    const px = parseFloat(getComputedStyle(probe).paddingTop) || 0;
+    probe.remove();
+    return px;
+  }
 
   const title = $derived(details?.card.title ?? "");
   const label = $derived(target?.season != null && target.episode != null ? epLabel(target.season, target.episode) : null);
@@ -94,9 +110,9 @@
   /** Episodes panel availability: null for movies, so the bar hides its button. */
   const canPickEpisode = $derived(target?.media === "tv" && (details?.seasons.length ?? 0) > 0);
   const inset = $derived<Inset>({
-    top: barHidden ? 0 : BAR_H,
-    bottom: countdown ? STRIP_H : 0,
-    right: panelOpen ? PANEL_W : 0,
+    top: barHidden ? 0 : barH,
+    bottom: (countdown ? STRIP_H : 0) + safeBottom,
+    right: panelOpen ? panelW : 0,
     css_width: width,
   });
 
@@ -239,8 +255,8 @@
       clearFallback();
       const req = request();
       try {
-        const right = panelOpen ? PANEL_W : 0;
-        await serial(() => playerOpen(req, { top: BAR_H, bottom: 0, right, css_width: width }));
+        const right = panelOpen ? panelW : 0;
+        await serial(() => playerOpen(req, { top: barH, bottom: safeBottom, right, css_width: width }));
       } catch (e) {
         if (alive() && seq === openSeq) openError = errorMessage(e);
         return;
@@ -387,7 +403,7 @@
 
 <svelte:head><title>{title ? `${title} · Patina` : "Patina"}</title></svelte:head>
 
-<main class="watch" style:padding-right={panelOpen ? `${PANEL_W}px` : undefined}>
+<main class="watch" style:padding-right={panelOpen ? `${panelW}px` : undefined}>
   {#if details?.card.backdrop}
     <img class="backdrop" src={img("w1280", details.card.backdrop)} alt="" />
   {/if}
@@ -474,9 +490,9 @@
       {title}
       seasons={details.seasons}
       {current}
-      top={mode === "embedded" ? BAR_H : 0}
+      top={mode === "embedded" ? barH : 0}
       bottom={mode === "embedded" && countdown ? STRIP_H : 0}
-      width={PANEL_W}
+      width={panelW}
       onpick={pickEpisode}
       onclose={closePanel}
       bind:el={panelEl}
