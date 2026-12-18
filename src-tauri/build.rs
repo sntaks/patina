@@ -22,6 +22,7 @@ fn main() {
             "continue_remove",
             "continue_list",
             "next_episode",
+            "platform_info",
             "settings_get",
             "settings_set",
             "token_set",

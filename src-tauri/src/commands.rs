@@ -217,6 +217,20 @@ pub async fn next_episode(
     ))
 }
 
+#[derive(Serialize)]
+pub struct PlatformInfo {
+    /// The guarded in-app player needs child webviews, which only desktop has
+    /// until the Android native player lands.
+    embedded_playback: bool,
+}
+
+#[tauri::command]
+pub fn platform_info() -> PlatformInfo {
+    PlatformInfo {
+        embedded_playback: cfg!(desktop),
+    }
+}
+
 #[tauri::command]
 pub async fn settings_get(state: State<'_, AppState>) -> Result<Settings, AppError> {
     Ok(lock_settings(&state).clone())
