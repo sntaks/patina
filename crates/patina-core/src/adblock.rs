@@ -80,7 +80,7 @@ pub async fn refresh_lists(dir: &Path) -> Result<bool, AppError> {
 }
 
 pub(crate) async fn refresh_from(dir: &Path, lists: &[(&str, &str)]) -> Result<bool, AppError> {
-    let client = reqwest::Client::builder()
+    let client = crate::http::client_builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(60))
         .build()
