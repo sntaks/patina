@@ -1,3 +1,4 @@
+#![cfg_attr(mobile, allow(dead_code, unused_imports))]
 //! The guarded player: a child webview over the main window that loads a
 //! provider's embed URL. `on_navigation` gates navigations of its frames
 //! (see `patina_core::guard`); `on_new_window` denies every popup.
@@ -51,6 +52,7 @@ fn cancel_reveal() {
     OPEN_GEN.fetch_or(1, Ordering::SeqCst);
 }
 
+#[cfg(desktop)]
 /// Shows the hidden player once per open and tells the watch page it is ready.
 fn reveal<R: Runtime>(webview: &Webview<R>, generation: u64, why: &str) {
     if !claim_reveal(generation) {
@@ -170,6 +172,7 @@ fn storage(e: impl std::fmt::Display) -> AppError {
     AppError::Storage(format!("player: {e}"))
 }
 
+#[cfg(desktop)]
 /// Logical size of the main page area (excludes any client-side title bar).
 fn page_size<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Result<(f64, f64), AppError> {
     let scale = window.scale_factor().map_err(storage)?;
@@ -201,6 +204,7 @@ pub fn frame_rect(
     )
 }
 
+#[cfg(desktop)]
 fn frame<R: Runtime>(
     app: &AppHandle<R>,
     window: &Window<R>,
@@ -211,6 +215,7 @@ fn frame<R: Runtime>(
     Ok(frame_rect(w, h, insets, fullscreen))
 }
 
+#[cfg(desktop)]
 fn insets_logical<R: Runtime>(
     app: &AppHandle<R>,
     window: &Window<R>,
@@ -229,6 +234,7 @@ fn insets_logical<R: Runtime>(
     })
 }
 
+#[cfg(desktop)]
 /// Opens (replacing any existing) player webview. Must not be called from the
 /// main thread: `add_child` blocks waiting on it.
 pub fn open<R: Runtime>(
@@ -309,6 +315,7 @@ pub fn open<R: Runtime>(
     Ok(())
 }
 
+#[cfg(desktop)]
 /// Re-fits the player to the window (call on window resize or inset change).
 pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), AppError> {
     let (Some(wv), Some(window)) = (app.get_webview(PLAYER_LABEL), app.get_window(MAIN_LABEL))
@@ -331,6 +338,7 @@ pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), A
     .map_err(storage)
 }
 
+#[cfg(desktop)]
 /// Destroys the player webview so its memory is released, and leaves any
 /// fullscreen the player put the window into.
 pub fn close<R: Runtime>(app: &AppHandle<R>) {
@@ -347,6 +355,7 @@ pub fn close<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+#[cfg(desktop)]
 const EXIT_FULLSCREEN_JS: &str = "try{if(document.fullscreenElement)document.exitFullscreen();if(document.webkitFullscreenElement)document.webkitExitFullscreen();}catch(_){}";
 
 /// Control messages the init script may send. Anything else is dropped.
@@ -450,6 +459,7 @@ impl Throttle {
     }
 }
 
+#[cfg(desktop)]
 /// Applies a control message. Returns true when it should also reach the UI
 /// (Esc outside fullscreen, and activity pings).
 pub fn control<R: Runtime>(app: &AppHandle<R>, c: Control) -> bool {
@@ -482,6 +492,7 @@ pub fn control<R: Runtime>(app: &AppHandle<R>, c: Control) -> bool {
     }
 }
 
+#[cfg(desktop)]
 fn set_fullscreen<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, on: bool) {
     if !on && let Some(wv) = app.get_webview(PLAYER_LABEL) {
         let _ = wv.eval(EXIT_FULLSCREEN_JS);
@@ -493,6 +504,34 @@ fn set_fullscreen<R: Runtime>(app: &AppHandle<R>, window: &Window<R>, on: bool) 
     if let Err(e) = fit(app, None) {
         tracing::warn!(error = %e, "player fit failed");
     }
+}
+
+/// Android has no child webviews (`add_child` is desktop-only), so embedded
+/// playback is unavailable there until the native player plugin lands; the
+/// watch page shows the error with its Open in browser fallback.
+#[cfg(mobile)]
+pub fn open<R: Runtime>(
+    _app: &AppHandle<R>,
+    _url: String,
+    _allow: Vec<String>,
+    _inset: Inset,
+) -> Result<(), AppError> {
+    Err(AppError::InvalidRequest(
+        "Embedded playback isn't available on Android yet. Use Open in browser.".to_string(),
+    ))
+}
+
+#[cfg(mobile)]
+pub fn fit<R: Runtime>(_app: &AppHandle<R>, _inset: Option<Inset>) -> Result<(), AppError> {
+    Ok(())
+}
+
+#[cfg(mobile)]
+pub fn close<R: Runtime>(_app: &AppHandle<R>) {}
+
+#[cfg(mobile)]
+pub fn control<R: Runtime>(_app: &AppHandle<R>, _c: Control) -> bool {
+    false
 }
 
 /// Progress is written to the library at most this often (plus on pause/end).

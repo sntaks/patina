@@ -3,7 +3,9 @@
 //! WebKit calls happen on the GTK main thread. Other platforms get no-ops.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Runtime, Webview};
+use tauri::{AppHandle, Runtime};
+#[cfg(desktop)]
+use tauri::Webview;
 
 /// A loaded filter costs ~100 MB across the app and WebKit processes, so it is
 /// held only while a player wants it.
@@ -57,7 +59,7 @@ pub fn attach<R: Runtime>(webview: &Webview<R>) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(desktop, not(target_os = "linux")))]
 pub fn attach<R: Runtime>(_webview: &Webview<R>) {}
 
 /// Loads the stored filter for a player about to open. True when it is ready.

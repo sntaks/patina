@@ -7,7 +7,9 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::error::AppError;
 use crate::providers::{provider, providers};
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const SERVICE: &str = "dev.patina.app";
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const USER: &str = "tmdb";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -112,9 +114,11 @@ pub trait TokenStore: std::fmt::Debug + Send + Sync {
     fn clear(&self) -> Result<(), AppError>;
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Debug)]
 pub struct KeyringStore;
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn keyring_error(e: keyring::Error) -> AppError {
     match e {
         keyring::Error::NoStorageAccess(_) => AppError::KeyringLocked,
@@ -122,6 +126,7 @@ fn keyring_error(e: keyring::Error) -> AppError {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 /// Runs a keyring call on its own thread: the secret-service backend starts a
 /// tokio runtime internally, which panics when called from inside another one.
 fn on_thread<T: Send + 'static>(
@@ -133,10 +138,12 @@ fn on_thread<T: Send + 'static>(
         .map_err(keyring_error)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn entry() -> Result<keyring::Entry, keyring::Error> {
     keyring::Entry::new(SERVICE, USER)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl KeyringStore {
     /// Only `PlatformFailure` (no D-Bus or secret service) means there is no keyring;
     /// a locked store (`NoStorageAccess`) is still the keyring.
@@ -151,6 +158,7 @@ impl KeyringStore {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl TokenStore for KeyringStore {
     fn get(&self) -> Result<Option<Token>, AppError> {
         on_thread(|| match entry()?.get_password() {
@@ -228,6 +236,7 @@ impl TokenStore for FileStore {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 /// Moves a token between stores, deleting the source only after the target reads back identically.
 fn migrate_token(from: &dyn TokenStore, to: &dyn TokenStore) -> Result<(), AppError> {
     let Some(token) = from.get()? else {
@@ -240,6 +249,7 @@ fn migrate_token(from: &dyn TokenStore, to: &dyn TokenStore) -> Result<(), AppEr
     from.clear()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn token_store(dir: &Path) -> Box<dyn TokenStore> {
     if KeyringStore::backend_missing() {
         return Box::new(FileStore::new(dir));
@@ -248,6 +258,12 @@ pub fn token_store(dir: &Path) -> Box<dyn TokenStore> {
         tracing::warn!(error = %e, "token migration to keyring failed; keeping the file");
     }
     Box::new(KeyringStore)
+}
+
+/// Android has no keyring; the app-private data dir is sandboxed per app.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn token_store(dir: &Path) -> Box<dyn TokenStore> {
+    Box::new(FileStore::new(dir))
 }
 
 #[cfg(test)]
@@ -387,6 +403,7 @@ mod tests {
         assert_eq!(from.raw().as_deref(), Some("secret"));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[tokio::test(flavor = "multi_thread")]
     async fn token_store_does_not_panic_inside_tokio_runtime() {
         if KeyringStore::backend_missing() {
