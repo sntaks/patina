@@ -35,4 +35,10 @@
       opacity: 0.55;
     }
   }
+  @media (max-width: 599px) {
+    .grid {
+      grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+      gap: var(--s4) var(--s2);
+    }
+  }
 </style>

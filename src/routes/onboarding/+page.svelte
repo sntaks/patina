@@ -28,7 +28,7 @@
     <h1 class="title">Connect TMDB</h1>
     <p class="lede">
       Patina reads titles, artwork and episode lists from The Movie Database. Paste your API Read Access Token or
-      API key. It's kept in your system keyring and never leaves this computer except to talk to TMDB.
+      API key. It's stored securely on this device and only ever sent to TMDB.
     </p>
     <form onsubmit={submit}>
       <label for="token">TMDB token or API key</label>

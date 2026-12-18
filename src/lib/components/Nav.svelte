@@ -4,11 +4,11 @@
   import Icon from "./Icon.svelte";
 
   const links = [
-    { href: "/", label: "Home" },
-    { href: "/movies", label: "Movies" },
-    { href: "/tv", label: "TV" },
-    { href: "/list", label: "My List" },
-  ];
+    { href: "/", label: "Home", icon: "home" },
+    { href: "/movies", label: "Movies", icon: "film" },
+    { href: "/tv", label: "TV", icon: "tv" },
+    { href: "/list", label: "My List", icon: "bookmark" },
+  ] as const;
 
   let solid = $state(false);
   let searching = $state(false);
@@ -97,6 +97,16 @@
   </div>
 </nav>
 
+<!-- Phones only: the same four sections, within thumb reach. -->
+<nav class="tabs" aria-label="Sections">
+  {#each links as l (l.href)}
+    <a href={l.href} class:on={active(l.href)} aria-current={active(l.href) ? "page" : undefined}>
+      <span class="tab-icon"><Icon name={l.icon} /></span>
+      <span>{l.label}</span>
+    </a>
+  {/each}
+</nav>
+
 <style>
   .nav {
     position: fixed;
@@ -106,7 +116,7 @@
     display: flex;
     align-items: center;
     gap: var(--s6);
-    padding: 0 var(--gutter);
+    padding: var(--safe-top) var(--gutter) 0;
     background: linear-gradient(180deg, rgba(0, 0, 0, 0.6), transparent);
   }
   .nav::before {
@@ -195,5 +205,74 @@
   }
   .tools a.on {
     color: var(--accent-hi);
+  }
+
+  .tabs {
+    display: none;
+  }
+
+  @media (max-width: 599px) {
+    .nav {
+      gap: var(--s3);
+    }
+    .links {
+      display: none;
+    }
+    .brand {
+      font-size: 18px;
+    }
+    /* An open search takes the whole bar. */
+    .nav:has(.search.open) .brand {
+      display: none;
+    }
+    .nav:has(.search.open) .tools,
+    .search.open {
+      flex: 1;
+    }
+    .search.open input {
+      width: 100%;
+    }
+
+    .tabs {
+      position: fixed;
+      inset: auto 0 0;
+      z-index: 40;
+      height: var(--tabs-h);
+      padding: 0 var(--s2) var(--safe-bottom);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      background: #091c18;
+      border-top: 1px solid var(--line);
+      box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.35);
+    }
+    .tabs a {
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 2px;
+      color: var(--muted);
+      font-size: var(--fs-xs);
+      font-weight: 550;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .tab-icon {
+      display: grid;
+      place-items: center;
+      width: 52px;
+      height: 30px;
+      border-radius: var(--r-pill);
+      transition: background-color var(--t-fast) var(--ease);
+    }
+    .tab-icon :global(svg) {
+      width: 22px;
+      height: 22px;
+    }
+    .tabs a.on {
+      color: var(--accent-hi);
+      font-weight: 650;
+    }
+    .tabs a.on .tab-icon {
+      background: var(--accent-wash);
+    }
   }
 </style>

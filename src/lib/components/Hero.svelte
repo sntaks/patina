@@ -246,4 +246,53 @@
   .dot.on::after {
     background: var(--text);
   }
+
+  /* Phones: copy spans the width over a bottom scrim; the dots sit under the buttons. */
+  @media (max-width: 599px) {
+    .hero {
+      height: min(74vh, 600px);
+      min-height: 460px;
+    }
+    .bd {
+      object-position: center top;
+    }
+    .slide::before {
+      background:
+        linear-gradient(0deg, var(--bg) 0%, var(--bg) 6%, color-mix(in srgb, var(--bg) 70%, transparent) 42%, transparent 72%),
+        linear-gradient(0deg, var(--hero-tint), transparent 55%);
+    }
+    .copy {
+      left: var(--gutter);
+      right: var(--gutter);
+      bottom: 64px;
+      width: auto;
+    }
+    .logo {
+      max-width: min(78%, 300px);
+      max-height: 92px;
+      margin-bottom: var(--s3);
+    }
+    .name {
+      margin-bottom: var(--s3);
+    }
+    .meta {
+      margin: 0 0 var(--s2);
+      font-size: var(--fs-sm);
+    }
+    .overview {
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      margin-bottom: var(--s4);
+      font-size: 14px;
+    }
+    .actions > :global(*) {
+      flex: 1;
+      padding-inline: var(--s3);
+      white-space: nowrap;
+    }
+    .dots {
+      top: calc(var(--nav-h) + var(--s3));
+      bottom: auto;
+    }
+  }
 </style>

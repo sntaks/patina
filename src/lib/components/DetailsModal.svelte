@@ -422,4 +422,70 @@
   .w40 {
     width: 40%;
   }
+
+  /* Phones: a full-screen sheet. The artwork keeps its 16:9 and the title and
+     actions sit under it, within thumb reach, instead of over a short image. */
+  @media (max-width: 599px) {
+    dialog {
+      --head-h: 56.25vw;
+      inset: 0;
+      width: 100%;
+      height: 100dvh;
+      max-height: 100dvh;
+      margin: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .scroll {
+      max-height: 100dvh;
+      padding-bottom: var(--safe-bottom);
+    }
+    .x {
+      top: calc(var(--safe-top) + var(--s2));
+      right: var(--s2);
+    }
+    .scroll {
+      overflow-x: hidden;
+      scrollbar-width: none;
+    }
+    /* The head grows with the copy; only the artwork keeps the 16:9 height. */
+    .head {
+      height: auto;
+    }
+    .head img {
+      height: var(--head-h);
+    }
+    .head::after {
+      bottom: auto;
+      height: var(--head-h);
+      background:
+        linear-gradient(180deg, rgba(0, 0, 0, 0.5), transparent calc(var(--safe-top) + 48px)),
+        linear-gradient(0deg, var(--surface), transparent 45%);
+    }
+    .copy {
+      position: relative;
+      inset: auto;
+      padding: 0 var(--gutter);
+      margin-top: calc(var(--s6) * -1);
+    }
+    .copy .title {
+      max-width: none;
+      font-size: 34px;
+    }
+    .actions > :global(.btn) {
+      flex: 1 1 auto;
+      padding-inline: var(--s4);
+    }
+    .body {
+      grid-template-columns: 1fr;
+      gap: var(--s5);
+      padding: var(--s5) var(--gutter) var(--s6);
+    }
+    .more {
+      --gutter: 16px;
+    }
+    .fail {
+      padding: 64px var(--gutter);
+    }
+  }
 </style>

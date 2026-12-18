@@ -202,4 +202,34 @@
   .arrow:focus-visible {
     opacity: 1;
   }
+
+  /* Touch swipes the row natively and has no hover panel to make room for.
+     Galaxy phones report hover support, so a coarse pointer counts as touch too. */
+  @media (hover: none), (pointer: coarse) {
+    .arrow {
+      display: none;
+    }
+    .rail {
+      --panel-room: var(--s3);
+      margin-bottom: var(--s5);
+    }
+    .row {
+      scroll-snap-type: x proximity;
+      scroll-padding-inline: var(--gutter);
+    }
+    .row > :global(*) {
+      scroll-snap-align: start;
+    }
+  }
+  @media (max-width: 599px) {
+    .rail {
+      contain-intrinsic-size: auto 250px;
+    }
+    .row {
+      gap: var(--s2);
+    }
+    h2 {
+      font-size: 17px;
+    }
+  }
 </style>
