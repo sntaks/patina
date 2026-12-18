@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
-  import { cacheClear, settingsGet, settingsSet, tokenClear, tokenSet, tokenStatus, type PlayMode, type Settings } from "$lib/api";
+  import { cacheClear, platformInfo, settingsGet, settingsSet, tokenClear, tokenSet, tokenStatus, type PlayMode, type Settings } from "$lib/api";
   import Icon from "$lib/components/Icon.svelte";
   import { formatBytes } from "$lib/format";
   import { providerLabel } from "$lib/providers";
@@ -28,6 +28,8 @@
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
   let clearing = $state(false);
+  /** Android can only play in the browser until its native player lands. */
+  let embeddedPlayback = $state(true);
   let freed = $state<string | null>(null);
 
   const autoNextOptions = $derived(
@@ -43,6 +45,9 @@
         loadFailed = true;
         toastError(e);
       });
+    platformInfo()
+      .then((p) => (embeddedPlayback = p.embedded_playback))
+      .catch(() => {});
     tokenStatus()
       .then((status) => (connected = status === "connected"))
       .catch(toastError);
@@ -224,23 +229,25 @@
         </ol>
       </div>
 
-      <fieldset class="field">
-        <legend class="label">Play mode</legend>
-        <div class="radios">
-          {#each MODES as [mode, label] (mode)}
-            <label class="radio">
-              <input
-                type="radio"
-                name="play-mode"
-                value={mode}
-                checked={settings.play_mode === mode}
-                onchange={() => save({ play_mode: mode }, "playback")}
-              />
-              <span>{label}</span>
-            </label>
-          {/each}
-        </div>
-      </fieldset>
+      {#if embeddedPlayback}
+        <fieldset class="field">
+          <legend class="label">Play mode</legend>
+          <div class="radios">
+            {#each MODES as [mode, label] (mode)}
+              <label class="radio">
+                <input
+                  type="radio"
+                  name="play-mode"
+                  value={mode}
+                  checked={settings.play_mode === mode}
+                  onchange={() => save({ play_mode: mode }, "playback")}
+                />
+                <span>{label}</span>
+              </label>
+            {/each}
+          </div>
+        </fieldset>
+      {/if}
 
       <div class="field">
         <label for="auto-next">Auto-next countdown</label>

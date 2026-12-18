@@ -29,6 +29,7 @@
     openExternal,
     playerBounds,
     playerOpen,
+    platformInfo,
     settingsGet,
     type Details,
     type Inset,
@@ -70,7 +71,8 @@
 
   let details = $state<Details | null>(null);
   let settings = $state<Settings | null>(null);
-  let mode = $state<PlayMode | null>(null);
+  /** "unavailable": this platform has no in-app player yet (Android). */
+  let mode = $state<PlayMode | "unavailable" | null>(null);
   /** Session-only provider; switching never touches settings. */
   let provider = $state("");
   let next = $state<[number, number] | null>(null);
@@ -296,7 +298,7 @@
     };
 
     void (async () => {
-      const [d, s] = await Promise.all([
+      const [d, s, platform] = await Promise.all([
         getDetails(t.media, t.id).catch((e) => {
           toastError(e);
           return null;
@@ -305,6 +307,7 @@
           toastError(e);
           return null;
         }),
+        platformInfo().catch(() => null),
       ]);
       if (!alive()) return;
       details = d;
@@ -328,7 +331,9 @@
           .catch(() => {});
       }
 
-      if (d) {
+      // Nothing plays in-app on Android yet, so don't list it in Continue Watching.
+      const embeddedOk = platform?.embedded_playback ?? true;
+      if (d && embeddedOk) {
         const now = Math.floor(Date.now() / 1000);
         // Reopening the same movie or episode keeps its saved progress.
         const prior = (await continueList().catch(() => [])).find(
@@ -350,6 +355,10 @@
         if (!alive()) return;
       }
 
+      if (!embeddedOk && !externalChosen) {
+        mode = "unavailable";
+        return;
+      }
       mode = externalChosen ? "external" : (s?.play_mode ?? "embedded");
       if (mode === "external") await openInBrowser();
       else await openEmbedded();
@@ -388,6 +397,17 @@
       <h1 class="title">Nothing to play here</h1>
       <p>This link doesn't point to a movie or an episode.</p>
       <button class="btn btn-quiet" type="button" onclick={leave}><Icon name="back" />Back</button>
+    </div>
+  {:else if mode === "unavailable"}
+    <div class="panel">
+      <p class="kicker">In-app playback is coming to Android</p>
+      <h1 class="title">{title}</h1>
+      {#if label}<p class="ep">{label}</p>{/if}
+      <p>Your browser has no ad or popup blocking, so Patina won't open it unless you ask.</p>
+      <div class="row">
+        <button class="btn btn-quiet" type="button" onclick={() => session?.toExternal()}><Icon name="external" />Open in browser</button>
+        <button class="btn btn-quiet" type="button" onclick={leave}><Icon name="back" />Back</button>
+      </div>
     </div>
   {:else if mode === "external"}
     <div class="panel">

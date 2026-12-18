@@ -185,6 +185,11 @@ export const continueList = () => invoke<ContinueEntry[]>("continue_list");
 export const nextEpisode = (id: number, season: number, episode: number) =>
   invoke<[number, number] | null>("next_episode", { id, season, episode });
 
+export type PlatformInfo = { embedded_playback: boolean };
+let platformInfoOnce: Promise<PlatformInfo> | null = null;
+/** Fixed for the app's lifetime, so it's fetched once. */
+export const platformInfo = () => (platformInfoOnce ??= invoke<PlatformInfo>("platform_info"));
+
 export const settingsGet = () => invoke<Settings>("settings_get");
 export const settingsSet = (settings: Settings) =>
   invoke<void>("settings_set", { settings });

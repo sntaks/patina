@@ -333,6 +333,7 @@ pub fn run() {
             commands::continue_remove,
             commands::continue_list,
             commands::next_episode,
+            commands::platform_info,
             commands::settings_get,
             commands::settings_set,
             commands::token_set,

@@ -25,6 +25,7 @@
     "allow-continue-remove",
     "allow-continue-list",
     "allow-next-episode",
+    "allow-platform-info",
     "allow-settings-get",
     "allow-settings-set",
     "allow-token-set",
