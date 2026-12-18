@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# The player's JNI bridge: Rust exports Java_dev_patina_app_PlayerNative_*,
+# so the class name and its native methods must survive shrinking.
+-keep class dev.patina.app.PlayerNative {
+  native <methods>;
+}

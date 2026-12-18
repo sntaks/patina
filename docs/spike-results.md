@@ -116,3 +116,21 @@ Driving the app with xdotool through XWayland only works while Patina is the top
 window. When a native Wayland window covers it, clicks go to that window (the pointer
 reports the root window). That made hero Play look broken in earlier runs. With Patina
 on top, hero Play and Continue Watching resume both open the player.
+
+## Android release build (2026-12-18)
+
+Signed release APK, arm64 only, on a Galaxy A55 (Android 17, WebView 159):
+
+| Measure | Value |
+|---|---|
+| APK size | 13.0 MB (the debug APK is about 230 MB with line tables, 460 MB with full debug info) |
+| App PSS after browsing, player closed | about 175 MB (`dumpsys meminfo`) |
+| Network ad blocker build on first player open | 0.23 s (2.6 s in a debug build) |
+
+There's no Android memory budget yet. A sensible ceiling, given the desktop budget of
+400 MB and that Android draws in one process, would be 300 MB while playing; that still
+needs a measurement taken during playback.
+
+Providers on Android, guarded and ad-blocked: vidcore, vidrock, vidfast, vidsrc_mov and
+vsembed play with no ads; popups are denied. vixsrc was failing everywhere that day,
+including its own test player.
