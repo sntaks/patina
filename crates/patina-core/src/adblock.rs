@@ -119,7 +119,18 @@ pub(crate) async fn refresh_from(dir: &Path, lists: &[(&str, &str)]) -> Result<b
 /// Fetches `url` into `file`. Returns whether the content differs from what
 /// was there; identical content only refreshes the mtime.
 async fn download(client: &reqwest::Client, url: &str, file: &Path) -> Result<bool, AppError> {
-    let net = |e: reqwest::Error| AppError::Network(e.without_url().to_string());
+    // The source chain says why (TLS, DNS, timeout); the top error alone doesn't.
+    let net = |e: reqwest::Error| {
+        let e = e.without_url();
+        let mut msg = e.to_string();
+        let mut source = std::error::Error::source(&e);
+        while let Some(s) = source {
+            msg.push_str(": ");
+            msg.push_str(&s.to_string());
+            source = s.source();
+        }
+        AppError::Network(msg)
+    };
     let resp = client.get(url).send().await.map_err(net)?;
     let status = resp.status();
     if !status.is_success() {
@@ -450,9 +461,101 @@ fn apply_cosmetic_exceptions(
     out
 }
 
+/// Network blocking for a player whose WebView has no content-blocker API
+/// (Android). Built from the same lists; cosmetic rules are not applied.
+pub struct NetworkBlocker(adblock::Engine);
+
+impl NetworkBlocker {
+    pub fn from_lists(list_texts: &[String]) -> Self {
+        let mut set = adblock::lists::FilterSet::new(false);
+        for text in list_texts {
+            set.add_filter_list(text.clone(), adblock::lists::ParseOptions::default());
+        }
+        Self(adblock::Engine::new_with_filter_set(set))
+    }
+
+    /// Whether a sub-resource request from `source_url`'s page should be dropped.
+    /// `accept` is the request's Accept header, which tells documents, styles and
+    /// images apart when the URL has no telling extension.
+    pub fn blocks(&self, url: &str, source_url: &str, accept: &str) -> bool {
+        adblock::request::Request::new(url, source_url, request_type(url, accept), "GET")
+            .is_ok_and(|req| self.0.check_network_request(&req).should_block())
+    }
+}
+
+/// The adblock request type for a WebView request, from its Accept header and
+/// then the URL's extension.
+pub fn request_type(url: &str, accept: &str) -> &'static str {
+    let accept = accept.to_ascii_lowercase();
+    if accept.contains("text/html") {
+        return "subdocument";
+    }
+    if accept.starts_with("text/css") {
+        return "stylesheet";
+    }
+    if accept.starts_with("image/") {
+        return "image";
+    }
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or_default();
+    match ext {
+        "js" | "mjs" => "script",
+        "css" => "stylesheet",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "ico" => "image",
+        "woff" | "woff2" | "ttf" | "otf" => "font",
+        "m3u8" | "ts" | "m4s" | "mp4" | "webm" | "vtt" | "srt" => "media",
+        _ => "other",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_blocker_blocks_listed_requests_but_honours_exceptions() {
+        let lists =
+            vec!["||ads.example^\n||cdn.example/banner.js\n@@||ads.example/ok.js".to_string()];
+        let b = NetworkBlocker::from_lists(&lists);
+        let page = "https://player.example/embed/603";
+        assert!(b.blocks("https://ads.example/x.js", page, "*/*"));
+        assert!(b.blocks("https://ads.example/frame", page, "text/html"));
+        assert!(b.blocks("https://cdn.example/banner.js", page, "*/*"));
+        assert!(!b.blocks("https://ads.example/ok.js", page, "*/*"));
+        assert!(!b.blocks("https://cdn.example/video.m3u8", page, "*/*"));
+        assert!(!b.blocks("not a url", page, "*/*"));
+    }
+
+    #[test]
+    fn type_specific_rules_follow_the_inferred_type() {
+        let b = NetworkBlocker::from_lists(&["||track.example^$script".to_string()]);
+        let page = "https://player.example/";
+        assert!(b.blocks("https://track.example/t.js?v=1", page, "*/*"));
+        assert!(!b.blocks("https://track.example/pixel.gif", page, "image/webp,*/*"));
+    }
+
+    #[test]
+    fn request_type_from_accept_then_extension() {
+        assert_eq!(
+            request_type("https://a.b/x", "text/html,application/xhtml+xml"),
+            "subdocument"
+        );
+        assert_eq!(
+            request_type("https://a.b/x", "text/css,*/*;q=0.1"),
+            "stylesheet"
+        );
+        assert_eq!(
+            request_type("https://a.b/x", "image/avif,image/webp"),
+            "image"
+        );
+        assert_eq!(request_type("https://a.b/app.JS?x=1.png", "*/*"), "script");
+        assert_eq!(request_type("https://a.b/seg.ts#t", "*/*"), "media");
+        assert_eq!(request_type("https://a.b/api", "*/*"), "other");
+    }
 
     fn rules(text: &str, cap: usize) -> Vec<serde_json::Value> {
         let json = to_content_rules_capped(&[text.to_string()], cap).unwrap();

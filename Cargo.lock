@@ -2937,6 +2937,7 @@ dependencies = [
 name = "patina"
 version = "0.1.0"
 dependencies = [
+ "jni 0.21.1",
  "patina-core",
  "serde",
  "serde_json",

@@ -29,5 +29,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 tokio = { version = "1.54.1", features = ["sync", "rt-multi-thread", "time"] }
 
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3"

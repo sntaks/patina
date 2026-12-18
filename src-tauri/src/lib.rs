@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android;
 mod commands;
 mod content_filter;
 mod player;
@@ -39,13 +41,19 @@ async fn player_open(
     session.clear();
     content_filter::acquire(&app).await;
     let allow = allowlist_for(p);
+    #[cfg(desktop)]
     player::open(&app, url.clone(), allow.clone(), inset)?;
+    #[cfg(target_os = "android")]
+    android::open(&app, url.clone(), allow.clone(), inset).await?;
     session.start(req.media, req.tmdb_id, allow);
     Ok(url)
 }
 
 #[tauri::command]
 async fn player_bounds(app: AppHandle, inset: Inset) -> Result<(), AppError> {
+    #[cfg(target_os = "android")]
+    return android::bounds(&app, inset).await;
+    #[cfg(not(target_os = "android"))]
     player::fit(&app, Some(inset))
 }
 
@@ -55,7 +63,10 @@ async fn player_close(
     session: tauri::State<'_, player::Session>,
 ) -> Result<(), AppError> {
     session.clear();
+    #[cfg(desktop)]
     player::close(&app);
+    #[cfg(target_os = "android")]
+    android::close(&app).await;
     content_filter::release(&app);
     Ok(())
 }
@@ -72,12 +83,25 @@ fn player_event(
     if webview.label() != player::PLAYER_LABEL {
         return;
     }
+    handle_player_event(&app, &throttle, &session, &state, payload);
+}
+
+/// One message from the player page: a control (Esc, activity, fullscreen,
+/// popup) or a provider payload that may carry progress. Shared by the desktop
+/// command and the Android player bridge.
+pub(crate) fn handle_player_event(
+    app: &AppHandle,
+    throttle: &player::Throttle,
+    session: &player::Session,
+    state: &commands::AppState,
+    payload: serde_json::Value,
+) {
     let now = std::time::Instant::now();
     if let Some(kind) = payload.get("patina") {
         let Some(c) = kind.as_str().and_then(player::Control::parse) else {
             return;
         };
-        if throttle.allow_control(c, now) && player::control(&app, c) {
+        if throttle.allow_control(c, now) && player::control(app, c) {
             let _ = app.emit_to(
                 player::MAIN_LABEL,
                 "player:event",
@@ -104,7 +128,7 @@ fn player_event(
         if progress::player_event_kind(data) == Some(progress::ProgressEvent::Pause)
             && let Some((media, id, pct)) = session.on_bare_pause(now)
         {
-            save_progress(&state, media, id, pct);
+            save_progress(state, media, id, pct);
         }
         return;
     };
@@ -127,7 +151,7 @@ fn player_event(
         let _ = app.emit_to(player::MAIN_LABEL, "player:ended", ());
     }
     if step.persist {
-        save_progress(&state, step.media, step.id, pct);
+        save_progress(state, step.media, step.id, pct);
     }
 }
 
@@ -143,13 +167,21 @@ fn save_progress(state: &commands::AppState, media: MediaKind, id: u64, pct: f32
 /// Refreshes the lists in the background and recompiles the stored filter when
 /// they change or none loads.
 fn start_adblock(app: &AppHandle) {
-    if !content_filter::SUPPORTED {
-        return;
-    }
     let Ok(lists_dir) = app.path().app_cache_dir().map(|d| d.join("adblock")) else {
         tracing::warn!("adblock: no cache dir");
         return;
     };
+    if !content_filter::SUPPORTED {
+        // Android's player builds its network blocker from the lists alone.
+        #[cfg(target_os = "android")]
+        tauri::async_runtime::spawn(async move {
+            match patina_core::adblock::refresh_lists(&lists_dir).await {
+                Ok(changed) => tracing::info!(changed, "adblock: lists refreshed"),
+                Err(e) => tracing::warn!(error = %e, "adblock: list refresh failed"),
+            }
+        });
+        return;
+    }
     let loaded = content_filter::load_or_compile(app, None);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -291,7 +323,10 @@ pub fn run() {
         .expect("failed to build async runtime");
     tauri::async_runtime::set(runtime.handle().clone());
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+    builder
         .manage(player::Throttle::default())
         .manage(player::Session::default())
         .plugin(tauri_plugin_opener::init())
@@ -299,6 +334,8 @@ pub fn run() {
         .setup(|app| {
             let state = build_state(app.handle())?;
             app.manage(state);
+            #[cfg(target_os = "android")]
+            android::set_app(app.handle().clone());
             start_adblock(app.handle());
             #[cfg(target_os = "linux")]
             set_cache_model(app.handle());

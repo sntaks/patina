@@ -59,10 +59,67 @@ pub fn allowlist_for(p: &Provider) -> Vec<String> {
     hosts
 }
 
+/// For a WebView that reports sub-frame navigations only as requests (Android):
+/// whether this request loads a frame document the guard denies. Main-frame
+/// navigations and non-document requests are decided elsewhere.
+pub fn subframe_document_denied(
+    url: &str,
+    main_frame: bool,
+    accept: &str,
+    allow: &[String],
+) -> bool {
+    !main_frame
+        && accept.to_ascii_lowercase().contains("text/html")
+        && !Url::parse(url).is_ok_and(|u| navigation_allowed(&u, allow))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::providers::provider;
+
+    #[test]
+    fn only_foreign_subframe_documents_are_denied() {
+        let allow = vec!["vidcore.io".to_string()];
+        let html = "text/html,application/xhtml+xml";
+        assert!(subframe_document_denied(
+            "https://ads.example/pop",
+            false,
+            html,
+            &allow
+        ));
+        assert!(!subframe_document_denied(
+            "https://cdn.vidcore.io/p",
+            false,
+            html,
+            &allow
+        ));
+        assert!(!subframe_document_denied(
+            "about:blank",
+            false,
+            html,
+            &allow
+        ));
+        assert!(subframe_document_denied(
+            "http://vidcore.io/p",
+            false,
+            html,
+            &allow
+        ));
+        assert!(!subframe_document_denied(
+            "https://ads.example/x.js",
+            false,
+            "*/*",
+            &allow
+        ));
+        assert!(!subframe_document_denied(
+            "https://ads.example/pop",
+            true,
+            html,
+            &allow
+        ));
+        assert!(subframe_document_denied("::", false, html, &allow));
+    }
 
     fn allow() -> Vec<String> {
         vec!["vixsrc.to".to_owned()]
@@ -109,6 +166,9 @@ mod tests {
         for key in ["vidsrc_mov", "vsembed"] {
             assert!(host_allowed(shared, &allowlist_for(provider(key).unwrap())));
         }
-        assert!(!host_allowed(shared, &allowlist_for(provider("vidcore").unwrap())));
+        assert!(!host_allowed(
+            shared,
+            &allowlist_for(provider("vidcore").unwrap())
+        ));
     }
 }
