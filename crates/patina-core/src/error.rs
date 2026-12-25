@@ -14,6 +14,9 @@ pub enum AppError {
     Storage(String),
     #[error("keyring is locked")]
     KeyringLocked,
+    /// Shown to the user as is.
+    #[error("{0}")]
+    Player(String),
 }
 
 impl AppError {
@@ -26,6 +29,7 @@ impl AppError {
             AppError::Upstream(_) => "upstream",
             AppError::Storage(_) => "storage",
             AppError::KeyringLocked => "keyring_locked",
+            AppError::Player(_) => "player",
         }
     }
 }
@@ -37,5 +41,17 @@ impl serde::Serialize for AppError {
         st.serialize_field("kind", self.kind())?;
         st.serialize_field("message", &self.to_string())?;
         st.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_errors_reach_the_ui_with_their_own_message() {
+        let v = serde_json::to_value(AppError::Player("WebView too old".into())).unwrap();
+        assert_eq!(v["kind"], "player");
+        assert_eq!(v["message"], "WebView too old");
     }
 }

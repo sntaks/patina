@@ -18,7 +18,7 @@ static PROVIDERS: [Provider; 6] = [
     Provider {
         key: "vidcore",
         name: "VidCore",
-        base_url: "https://vidcore.io",
+        base_url: "https://vidcore.to",
         movie_path: "/movie/{id}",
         tv_path: "/tv/{id}/{season}/{episode}",
         params: &[],

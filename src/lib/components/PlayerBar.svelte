@@ -95,7 +95,7 @@
 
 <header class="bar" class:hidden>
   <button class="icon-btn" type="button" aria-label="Back" onclick={onback}><Icon name="back" /></button>
-  <div class="what">
+  <div class="what" class:episode={label !== null}>
     <span class="name">{title}</span>
     {#if label}<span class="ep">{label}</span>{/if}
   </div>
@@ -123,13 +123,13 @@
         aria-expanded={episodesOpen}
         onclick={onepisodes}
       >
-        <Icon name="episodes" /><span>Episodes</span>
+        <Icon name="episodes" /><span class="long">Episodes</span>
       </button>
     {/if}
     {#if hasNext}
-      <button class="next" type="button" onclick={onnext}>Next episode</button>
+      <button class="next" type="button" onclick={onnext}>Next<span class="long">&nbsp;episode</span></button>
     {/if}
-    <button class="ext" type="button" onclick={onexternal}><Icon name="external" /><span>Open in browser</span></button>
+    <button class="ext" type="button" onclick={onexternal}><Icon name="external" /><span class="long">Open in browser</span></button>
   </div>
 </header>
 
@@ -226,5 +226,49 @@
   .ext :global(svg) {
     width: 16px;
     height: 16px;
+  }
+  .next {
+    gap: 0;
+  }
+
+  /* Phones: an episode's buttons only fit with short labels; screen readers still get the full ones. */
+  @media (max-width: 599px) {
+    .bar {
+      gap: var(--s2);
+      padding-right: var(--s2);
+    }
+    /* Next to an episode label the title would shrink to a letter or two. */
+    .episode .name {
+      display: none;
+    }
+    .episode {
+      flex: none;
+    }
+    .actions {
+      min-width: 0;
+      flex: 0 1 auto;
+    }
+    select {
+      min-width: 88px;
+      flex: 0 1 auto;
+    }
+    .next,
+    .ext {
+      position: relative;
+      flex: none;
+    }
+    .ext {
+      width: 40px;
+      padding: 0;
+      justify-content: center;
+    }
+    .long {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 </style>

@@ -3,6 +3,11 @@
 :root {
   /* Ground and surfaces: cast bronze aged to verdigris */
   --bg: #0b100e;
+  /* --bg and --accent with alpha: old Android WebViews lack color-mix(). */
+  --bg-92: rgba(11, 16, 14, 0.92);
+  --bg-78: rgba(11, 16, 14, 0.78);
+  --bg-70: rgba(11, 16, 14, 0.7);
+  --bg-35: rgba(11, 16, 14, 0.35);
   --surface: #111a17;
   --raise: #18241f;
   --raise-hi: #20302a;
@@ -24,6 +29,7 @@
   --accent-lo: #2f7f6c;
   --accent-ink: #022019;
   --accent-wash: rgba(76, 195, 165, 0.16);
+  --accent-glow: rgba(76, 195, 165, 0.35);
 
   --danger: #f08a7a;
 
@@ -109,7 +115,7 @@
     --fs-display: clamp(34px, 10.5vw, 48px);
   }
   /* Only pages that show the tab bar (not the player or onboarding). */
-  body:has(.tabs) {
+  body.has-tabs {
     padding-bottom: var(--tabs-h);
   }
 }

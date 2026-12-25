@@ -85,8 +85,10 @@
     if (ref && !dialog.open) {
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       dialog.showModal();
+      document.documentElement.classList.add("details-open");
     } else if (!ref && dialog.open) {
       dialog.close();
+      document.documentElement.classList.remove("details-open");
       closing = false;
       if (opener?.isConnected) opener.focus({ preventScroll: true });
       else {
@@ -97,6 +99,8 @@
       opener = null;
     }
   });
+
+  $effect(() => () => document.documentElement.classList.remove("details-open"));
 
   async function load(media: MediaKind, id: number) {
     const token = ++run;
@@ -311,7 +315,7 @@
     }
   }
   /* The page keeps its scrollbar gutter, so locking scroll never shifts it. */
-  :global(html:has(dialog[open])) {
+  :global(html.details-open) {
     overflow: hidden;
   }
   .scroll {
@@ -439,13 +443,16 @@
       --head-h: 56.25vw;
       inset: 0;
       width: 100%;
+      height: 100vh;
       height: 100dvh;
+      max-height: 100vh;
       max-height: 100dvh;
       margin: 0;
       border-radius: 0;
       box-shadow: none;
     }
     .scroll {
+      max-height: 100vh;
       max-height: 100dvh;
       padding-bottom: var(--safe-bottom);
     }

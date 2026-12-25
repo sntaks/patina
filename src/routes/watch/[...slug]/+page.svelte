@@ -71,7 +71,7 @@
 
   let details = $state<Details | null>(null);
   let settings = $state<Settings | null>(null);
-  /** "unavailable": this platform has no in-app player yet (Android). */
+  /** "unavailable": this device's WebView can't run the in-app player (old Android WebViews). */
   let mode = $state<PlayMode | "unavailable" | null>(null);
   /** Session-only provider; switching never touches settings. */
   let provider = $state("");
@@ -347,7 +347,7 @@
           .catch(() => {});
       }
 
-      // Nothing plays in-app on Android yet, so don't list it in Continue Watching.
+      // Nothing plays in-app here, so don't list it in Continue Watching.
       const embeddedOk = platform?.embedded_playback ?? true;
       if (d && embeddedOk) {
         const now = Math.floor(Date.now() / 1000);
@@ -416,10 +416,10 @@
     </div>
   {:else if mode === "unavailable"}
     <div class="panel">
-      <p class="kicker">In-app playback is coming to Android</p>
+      <p class="kicker">This device's WebView is too old for the in-app player</p>
       <h1 class="title">{title}</h1>
       {#if label}<p class="ep">{label}</p>{/if}
-      <p>Your browser has no ad or popup blocking, so Patina won't open it unless you ask.</p>
+      <p>A WebView update may fix it. Your browser has no ad or popup blocking, so Patina won't open it unless you ask.</p>
       <div class="row">
         <button class="btn btn-quiet" type="button" onclick={() => session?.toExternal()}><Icon name="external" />Open in browser</button>
         <button class="btn btn-quiet" type="button" onclick={leave}><Icon name="back" />Back</button>

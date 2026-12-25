@@ -104,6 +104,7 @@ export interface ContinueEntry {
   season: number | null;
   episode: number | null;
   provider: string | null;
+  /** Percent watched, 0 to 100. */
   progress: number | null;
   started_at: number;
   updated_at: number;
@@ -125,7 +126,7 @@ export interface Inset {
 }
 
 export type AppErrorKind =
-  "network" | "tmdb" | "no_token" | "invalid_request" | "upstream" | "storage" | "keyring_locked";
+  "network" | "tmdb" | "no_token" | "invalid_request" | "upstream" | "storage" | "keyring_locked" | "player";
 
 export interface AppError {
   kind: AppErrorKind;

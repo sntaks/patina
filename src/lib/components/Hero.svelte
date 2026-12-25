@@ -154,9 +154,9 @@
       linear-gradient(0deg, var(--bg) 0%, var(--bg) 4%, transparent 40%),
       linear-gradient(
         90deg,
-        color-mix(in srgb, var(--bg) 92%, transparent) 0%,
-        color-mix(in srgb, var(--bg) 78%, transparent) 26%,
-        color-mix(in srgb, var(--bg) 35%, transparent) 50%,
+        var(--bg-92) 0%,
+        var(--bg-78) 26%,
+        var(--bg-35) 50%,
         transparent 72%
       ),
       linear-gradient(90deg, var(--hero-tint), transparent 60%);
@@ -258,7 +258,7 @@
     }
     .slide::before {
       background:
-        linear-gradient(0deg, var(--bg) 0%, var(--bg) 6%, color-mix(in srgb, var(--bg) 70%, transparent) 42%, transparent 72%),
+        linear-gradient(0deg, var(--bg) 0%, var(--bg) 6%, var(--bg-70) 42%, transparent 72%),
         linear-gradient(0deg, var(--hero-tint), transparent 55%);
     }
     .copy {
