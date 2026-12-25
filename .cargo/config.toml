@@ -1,0 +1,4 @@
+[env]
+# AWS-LC aborts the process when its CPU jitter entropy source fails, which happens at random on some
+# phones (Huawei PPA-LX2). Android seeds it from the OS random generator instead.
+AWS_LC_SYS_NO_JITTER_ENTROPY_aarch64_linux_android = "1"
