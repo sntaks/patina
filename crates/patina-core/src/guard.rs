@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn only_foreign_subframe_documents_are_denied() {
-        let allow = vec!["vidcore.io".to_string()];
+        let allow = vec!["vidcore.to".to_string()];
         let html = "text/html,application/xhtml+xml";
         assert!(subframe_document_denied(
             "https://ads.example/pop",
@@ -89,7 +89,7 @@ mod tests {
             &allow
         ));
         assert!(!subframe_document_denied(
-            "https://cdn.vidcore.io/p",
+            "https://cdn.vidcore.to/p",
             false,
             html,
             &allow
@@ -101,7 +101,7 @@ mod tests {
             &allow
         ));
         assert!(subframe_document_denied(
-            "http://vidcore.io/p",
+            "http://vidcore.to/p",
             false,
             html,
             &allow
