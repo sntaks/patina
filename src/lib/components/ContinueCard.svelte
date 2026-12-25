@@ -44,7 +44,7 @@
   </button>
   <div class="progress" aria-hidden="true">
     {#if entry.progress != null}
-      <i style:width="{Math.round(Math.min(1, Math.max(0, entry.progress)) * 100)}%"></i>
+      <i style:width="{Math.min(100, Math.max(0, entry.progress))}%"></i>
     {/if}
   </div>
 </div>
