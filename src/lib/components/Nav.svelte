@@ -46,6 +46,12 @@
     }
   });
 
+  // Pages with the tab bar pad their end so it never covers content (app.css).
+  $effect(() => {
+    document.body.classList.add("has-tabs");
+    return () => document.body.classList.remove("has-tabs");
+  });
+
   function openSearch() {
     searching = true;
     queueMicrotask(() => input?.focus());
@@ -71,7 +77,7 @@
   const active = (href: string) => (href === "/" ? page.url.pathname === "/" : page.url.pathname.startsWith(href));
 </script>
 
-<nav class="nav" class:solid aria-label="Main">
+<nav class="nav" class:solid class:searching aria-label="Main">
   <a class="brand" href="/" aria-label="Patina home">PATINA</a>
   <div class="links">
     {#each links as l (l.href)}
@@ -228,10 +234,10 @@
       font-size: 18px;
     }
     /* An open search takes the whole bar. */
-    .nav:has(.search.open) .brand {
+    .nav.searching .brand {
       display: none;
     }
-    .nav:has(.search.open) .tools,
+    .nav.searching .tools,
     .search.open {
       flex: 1;
     }

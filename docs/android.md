@@ -2,6 +2,8 @@
 
 Patina builds as a sideloaded APK for Android phones, tablets and Android TV (arm64 only, Android 7.0 / API 24 or later). The in-app player needs an Android System WebView with document-start scripts and web message listeners; an older WebView gets a message asking to update it from the Play Store.
 
+The oldest WebView the layout supports is Chromium 92 (Huawei WebView 12.1). `build.target` in `vite.config.js` is set for it, because Vite's default target emits media query syntax that Chromium 92 ignores. Styles the phone layout relies on must not need `:has()` or `color-mix()`, and `dvh` needs a `vh` fallback before it.
+
 ## Toolchain
 
 Installed in user space, without root:

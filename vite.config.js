@@ -12,6 +12,11 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
+  build: {
+    // Vite's defaults, but with Chrome lowered to 92 for old Android WebViews (Huawei). A newer target
+    // rewrites `max-width` queries to range syntax and strips `vh` fallbacks, which breaks the phone layout there.
+    target: ["chrome92", "edge111", "firefox114", "safari16.4", "ios16.4"],
+  },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,

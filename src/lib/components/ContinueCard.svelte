@@ -128,7 +128,7 @@
     position: absolute;
     inset: 0 auto 0 0;
     background: linear-gradient(90deg, var(--accent-lo), var(--accent) 70%, var(--accent-hi));
-    box-shadow: 0 -4px 10px color-mix(in srgb, var(--accent) 35%, transparent);
+    box-shadow: 0 -4px 10px var(--accent-glow);
   }
   .progress i::after {
     content: "";
