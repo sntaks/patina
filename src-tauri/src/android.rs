@@ -12,7 +12,7 @@ use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean};
 use patina_core::adblock::NetworkBlocker;
 use patina_core::error::AppError;
 use patina_core::guard::{navigation_allowed, subframe_document_denied};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -50,14 +50,14 @@ pub fn set_app(app: AppHandle) {
     let _ = APP.set(app);
 }
 
-fn storage(e: impl std::fmt::Display) -> AppError {
-    AppError::Storage(format!("player: {e}"))
+fn player_error(e: impl std::fmt::Display) -> AppError {
+    AppError::Player(e.to_string())
 }
 
 fn handle<R: Runtime>(app: &AppHandle<R>) -> Result<PluginHandle<R>, AppError> {
     app.try_state::<Player<R>>()
         .map(|p| p.0.clone())
-        .ok_or_else(|| storage("player plugin missing"))
+        .ok_or_else(|| player_error("The player is missing from this build."))
 }
 
 #[derive(Serialize)]
@@ -66,6 +66,20 @@ struct OpenArgs<'a> {
     allow: &'a [String],
     inset: Inset,
     script: &'static str,
+}
+
+#[derive(Deserialize)]
+struct Capabilities {
+    embedded: bool,
+}
+
+/// Whether this device's WebView can run the guarded player.
+pub async fn supported<R: Runtime>(app: &AppHandle<R>) -> Result<bool, AppError> {
+    handle(app)?
+        .run_mobile_plugin_async::<Capabilities>("capabilities", ())
+        .await
+        .map(|c| c.embedded)
+        .map_err(player_error)
 }
 
 #[derive(Serialize)]
@@ -96,7 +110,7 @@ pub async fn open<R: Runtime>(
     handle(app)?
         .run_mobile_plugin_async::<serde_json::Value>("open", args)
         .await
-        .map_err(storage)?;
+        .map_err(player_error)?;
     tracing::info!(allow = ?allow, ?inset, "player opened");
     Ok(())
 }
@@ -106,7 +120,7 @@ pub async fn bounds<R: Runtime>(app: &AppHandle<R>, inset: Inset) -> Result<(), 
         .run_mobile_plugin_async::<serde_json::Value>("bounds", BoundsArgs { inset })
         .await
         .map(|_| ())
-        .map_err(storage)
+        .map_err(player_error)
 }
 
 pub async fn close<R: Runtime>(app: &AppHandle<R>) {

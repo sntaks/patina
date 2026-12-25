@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.util.Log
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -29,12 +30,25 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.ByteArrayInputStream
 
 private const val TAG = "PatinaPlayer"
 /** Reveal anyway if the provider page's load event is held up (slow ad requests). */
 private const val REVEAL_FALLBACK_MS = 6_000L
+private const val ACTIVE_EVERY_MS = 1_000L
+/**
+ * WebViews without CSS cascade layers drop all of a Tailwind 4 page's styles, which leaves VixSRC's
+ * player frame at 300x150. `:where` has no specificity, so any size the page does set still wins.
+ */
+private const val FILL_FRAME = """
+if (!window.CSSLayerBlockRule) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(':where(iframe) { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}
+"""
 
 /** Rust decides; see `src-tauri/src/android.rs`. */
 object PlayerNative {
@@ -102,6 +116,20 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  /** The page-to-Rust bridge; the player can't run without it. */
+  private val hasBridge: Boolean
+    get() = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+
+  /** Missing on old WebViews (Huawei's Chromium 92), which get the script from [injectScript] instead. */
+  private val hasStartScript: Boolean
+    get() = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+
+  @Command
+  fun capabilities(invoke: Invoke) {
+    Log.i(TAG, "webview ${WebViewCompat.getCurrentWebViewPackage(activity)?.versionName}: bridge=$hasBridge startScript=$hasStartScript")
+    invoke.resolve(JSObject().apply { put("embedded", hasBridge) })
+  }
+
   @SuppressLint("SetJavaScriptEnabled")
   @Command
   fun open(invoke: Invoke) {
@@ -111,10 +139,8 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       invoke.reject("bad player arguments: ${e.message}")
       return
     }
-    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) ||
-      !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-    ) {
-      invoke.reject("This device's Android System WebView is too old for the in-app player. Update it from the Play Store.")
+    if (!hasBridge) {
+      invoke.reject("This device's WebView is too old for the in-app player.")
       return
     }
     activity.runOnUiThread {
@@ -183,7 +209,12 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       javaScriptCanOpenWindowsAutomatically = false
     }
     CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
-    WebViewCompat.addDocumentStartJavaScript(view, args.script, setOf("*"))
+    val startScript = hasStartScript
+    if (startScript) {
+      WebViewCompat.addDocumentStartJavaScript(view, args.script, setOf("*"))
+    } else {
+      reportTouches(view)
+    }
     // The bridge exists only in frames of the provider's own origins, and only
     // the top frame's messages are taken.
     val origins = args.allow.flatMap { listOf("https://$it", "https://*.$it") }.toSet()
@@ -211,10 +242,15 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       }
 
       override fun onPageStarted(v: WebView, url: String, favicon: android.graphics.Bitmap?) {
+        if (!startScript) injectScript(v, args.script)
         if (url.startsWith("https://")) pageUrl = url
       }
 
       override fun onPageFinished(v: WebView, url: String) {
+        if (!startScript) {
+          injectScript(v, args.script)
+          v.evaluateJavascript(FILL_FRAME, null)
+        }
         if (url.startsWith("https://") || url.startsWith("http://")) reveal(v)
       }
     }
@@ -245,6 +281,27 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
       override fun onHideCustomView() {
         hideCustom()
       }
+    }
+  }
+
+  /** Runs the player script once per document. It reaches the top frame only. */
+  private fun injectScript(view: WebView, script: String) {
+    view.evaluateJavascript(
+      "if (!window.__patinaInit) { Object.defineProperty(window, '__patinaInit', { value: true }); $script }",
+      null,
+    )
+  }
+
+  /** Without the script in embedded frames, touches there must still bring the player bar back. */
+  @SuppressLint("ClickableViewAccessibility")
+  private fun reportTouches(view: WebView) {
+    var last = 0L
+    view.setOnTouchListener { _, e ->
+      if (e.actionMasked == MotionEvent.ACTION_DOWN && e.eventTime - last >= ACTIVE_EVERY_MS) {
+        last = e.eventTime
+        PlayerNative.onEvent("{\"patina\":\"active\"}")
+      }
+      false
     }
   }
 

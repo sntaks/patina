@@ -182,17 +182,17 @@ fn insets_lock() -> std::sync::MutexGuard<'static, Insets> {
     INSETS_LOGICAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn storage(e: impl std::fmt::Display) -> AppError {
-    AppError::Storage(format!("player: {e}"))
+fn player_error(e: impl std::fmt::Display) -> AppError {
+    AppError::Player(format!("The player could not start: {e}"))
 }
 
 #[cfg(desktop)]
 /// Logical size of the main page area (excludes any client-side title bar).
 fn page_size<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Result<(f64, f64), AppError> {
-    let scale = window.scale_factor().map_err(storage)?;
+    let scale = window.scale_factor().map_err(player_error)?;
     let size = match app.get_webview(MAIN_LABEL) {
-        Some(main) => main.size().map_err(storage)?,
-        None => window.inner_size().map_err(storage)?,
+        Some(main) => main.size().map_err(player_error)?,
+        None => window.inner_size().map_err(player_error)?,
     }
     .to_logical::<f64>(scale);
     Ok((size.width, size.height))
@@ -261,7 +261,7 @@ pub fn open<R: Runtime>(
     let parsed = url::Url::parse(&url).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let window = app
         .get_window(MAIN_LABEL)
-        .ok_or_else(|| storage("main window missing"))?;
+        .ok_or_else(|| player_error("main window missing"))?;
     let insets = insets_logical(app, &window, inset)?;
     *insets_lock() = insets;
     let (x, y, w, h) = frame(app, &window, insets)?;
@@ -307,7 +307,7 @@ pub fn open<R: Runtime>(
     }
     let webview = window
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
-        .map_err(storage)?;
+        .map_err(player_error)?;
     if let Err(e) = webview.hide() {
         tracing::warn!(error = %e, "player hide failed");
     }
@@ -319,7 +319,7 @@ pub fn open<R: Runtime>(
     apply_diagnostics(&webview);
     if let Err(e) = webview.navigate(parsed) {
         close(app);
-        return Err(storage(e));
+        return Err(player_error(e));
     }
     let late = webview.clone();
     std::thread::spawn(move || {
@@ -350,7 +350,7 @@ pub fn fit<R: Runtime>(app: &AppHandle<R>, inset: Option<Inset>) -> Result<(), A
         position: LogicalPosition::new(x, y).into(),
         size: LogicalSize::new(w, h).into(),
     })
-    .map_err(storage)
+    .map_err(player_error)
 }
 
 #[cfg(desktop)]

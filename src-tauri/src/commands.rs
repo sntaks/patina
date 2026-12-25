@@ -220,15 +220,20 @@ pub async fn next_episode(
 #[derive(Serialize)]
 pub struct PlatformInfo {
     /// The guarded in-app player: a child webview on desktop, a native
-    /// WebView on Android.
+    /// WebView on Android, if the installed one is recent enough.
     embedded_playback: bool,
 }
 
 #[tauri::command]
-pub fn platform_info() -> PlatformInfo {
-    PlatformInfo {
-        embedded_playback: cfg!(any(desktop, target_os = "android")),
-    }
+pub async fn platform_info(app: AppHandle) -> Result<PlatformInfo, AppError> {
+    #[cfg(target_os = "android")]
+    let embedded_playback = crate::android::supported(&app).await?;
+    #[cfg(not(target_os = "android"))]
+    let embedded_playback = {
+        let _ = app;
+        cfg!(desktop)
+    };
+    Ok(PlatformInfo { embedded_playback })
 }
 
 #[tauri::command]
